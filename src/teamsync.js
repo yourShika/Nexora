@@ -7,6 +7,7 @@
 // - Die lokale Kopie verschwindet nur, wenn der Server "kein Zugriff" oder "beendet" meldet, nie bei Fehlern oder einem fremden Server.
 // - Geschrieben wird nur, wenn der Wert seit dem Lesen gleich geblieben ist (sonst beim nächsten Lauf), denn nebenbei wird getippt.
 // Ohne Tauri, damit die Tests zwei PCs gegen den echten Server laufen lassen können (teamsync.test.js).
+import { doubt, UNSURE } from './codecheck.js'
 import { isFree, searchText } from './free.js'
 import { canShare, fromB64, textStore, toB64 } from './teamtext.js'
 
@@ -271,8 +272,11 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
   }
 
   // Stand vom Server übernehmen. Wer nur liest, bekommt genau dessen Markdown; passt es noch nicht zum Text, kommt er später
-  function saveRemoteText(nb, r, expect, old, state = r.text && fromB64(r.text.state)) {
+  async function saveRemoteText(nb, r, expect, old, state = r.text && fromB64(r.text.state)) {
     if (!r.text || (nb.level === 'read' && !r.text.current)) return store.drop(nb.id, r.id)
+    // Nur beim gemeinsamen Text weiß der Server sicher, wer ihn geschrieben hat. Passt das Markdown nicht dazu, wird vor dem
+    // Ausführen von Code gefragt (codecheck.js). Wer nur liest, hat nie selbst geschrieben und wird ohnehin gefragt
+    if (nb.level !== 'read' && r.text.current && !texts.matches(state, r.body)) await doubt(sql, `${UNSURE} nodes WHERE id = $1`, [r.id])
     const body = r.text.current ? r.body : texts.body(state)
     return store.save(nb.id, r.id, expect, old, { seed: r.text.seed, state, server: texts.sv(state), seq: r.text.seq, body })
   }
@@ -361,6 +365,8 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
         for (const t of ['team_nodes', 'team_activity', 'team_files']) await sql.execute(`DELETE FROM ${t} WHERE notebook_id = $1`, [nb.id])
         // Gemeinsame Texte bleiben: was dem Server fehlt, bekommt er wieder
         await sql.execute("UPDATE team_texts SET seq = 0, server = '', dirty = 1, token = token || '+' WHERE notebook_id = $1", [nb.id])
+        // Beiträge kommen danach vielleicht von anderen Konten zurück als vorher: ab jetzt im Zweifel nachfragen
+        await doubt(sql, `${TREE} ${UNSURE} t WHERE true`, [nb.id])
         await setNotebook(nb.id, { cursor: '0' })
         report.rebuilt = true
         return pullAll({ ...nb, cursor: '0' }, me, report)

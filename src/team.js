@@ -6,6 +6,7 @@ import { emit, listen } from '@tauri-apps/api/event'
 import { EMPTY, seeAssigned, takeAssigned } from './assigned.js'
 import { getSetting, setSetting, sql } from './db.js'
 import { textCodec } from './codec.js'
+import { createCodeCheck } from './codecheck.js'
 import { openLive } from './livetext.js'
 import { createTeamSync } from './teamsync.js'
 import { createTexts } from './teamtext.js'
@@ -37,6 +38,8 @@ export const team = createTeamSync({
     remove: (path) => call('team_file_remove', { path }),
   },
 })
+
+export const codeCheck = createCodeCheck({ sql, api: team.api })
 
 export const PROBLEMS = {
   other_server: 'Gehört zu einem anderen Team-Server. Der Abgleich ruht, deine Kopie bleibt.',

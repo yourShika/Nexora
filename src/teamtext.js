@@ -10,6 +10,7 @@ import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-ti
 import { Fragment, Mark, Node } from '@tiptap/pm/model'
 import { diffLines } from './diff.js'
 import { isFree, searchText } from './free.js'
+import { codeBlocks } from './runner.js'
 
 export const FIELD = 'default' // wie in @tiptap/extension-collaboration
 export const REMOTE = 'remote' // Herkunft von Änderungen, die schon auf dem Server sind
@@ -148,6 +149,16 @@ export function createTexts(codec) {
       return state(doc)
     },
     body: (bytes) => read(open(bytes)),
+    // Sagt dieses Markdown dasselbe wie der gemeinsame Text? Die Codeblöcke vergleichen wir zusätzlich so, wie die
+    // Snippet-Auswahl sie liest: was der Editor beim Lesen weglässt, stünde sonst nur dort
+    matches(bytes, md) {
+      try {
+        const body = read(open(bytes))
+        return md === body || (serialize(toNode(md).toJSON()) === body && JSON.stringify(codeBlocks(md)) === JSON.stringify(codeBlocks(body)))
+      } catch {
+        return false
+      }
+    },
     merge: (...states) => state(open(...states)),
     sv: (bytes) => Y.encodeStateVectorFromUpdate(bytes),
     diff: (bytes, sv) => (sv.length ? Y.diffUpdate(bytes, sv) : bytes),

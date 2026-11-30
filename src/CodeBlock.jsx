@@ -2,11 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { NodeViewContent, NodeViewWrapper } from '@tiptap/react'
 import { ChartBar, Check, Code, Copy, FlowArrow, SlidersHorizontal, NotePencil, Play, ShieldCheck, Stop, Table, TextAlignLeft, X } from '@phosphor-icons/react'
 import * as db from './db.js'
+import CodeReview from './CodeReview.jsx'
+import { codeIn } from './codecheck.js'
+import { textCodec } from './codec.js'
 import { useApp } from './ctx.js'
 import { RUNNABLE, fill, parseTable, placeholders, runCode } from './runner.js'
 import { isDark, useDark } from './theme.js'
 import { ChartBlock } from './Chart.jsx'
 import Select from './Select.jsx'
+import { codeCheck } from './team.js'
 
 // Auswahl statt aller ~40 lowlight-Sprachen: das, was im IT-Alltag vorkommt
 export const LANGUAGES = {
@@ -34,6 +38,15 @@ export function CodeBlockView({ node, updateAttributes, editor, getPos }) {
   const [copied, setCopied] = useState(false)
   const [run, setRun] = useState(null)
   const [ask, setAsk] = useState(null)
+  const [review, setReview] = useState(null) // fremd geänderter Code wartet auf die Bestätigung
+  const [checking, setChecking] = useState(false)
+  const shown = useRef(false)
+  useEffect(() => {
+    shown.current = true
+    return () => {
+      shown.current = false
+    }
+  }, [])
   const app = useApp()
   const lang = node.attrs.language || 'plaintext'
   const runnable = lang in RUNNABLE
@@ -62,20 +75,47 @@ export function CodeBlockView({ node, updateAttributes, editor, getPos }) {
     setTimeout(() => setCopied(false), 1500)
   }
 
-  // Platzhalter zuerst abfragen; zuletzt benutzte Werte vorbelegen
+  // Der Code wird beim Klick festgehalten: geprüft, mit Werten gefüllt und ausgeführt wird immer genau dieser,
+  // auch wenn inzwischen jemand anderes den Block ändert. Lässt sich nicht prüfen, läuft nichts
   async function start(admin) {
+    const block = { lang, code: node.textContent }
+    const blocks = codeIn(editor.getJSON())
+    const page = editor.view.dom.closest('[data-page-id]')?.dataset.pageId
+    const next = () => {
+      setReview(null)
+      codeCheck.confirm(page, block, blocks, (md) => codeIn(textCodec.parse(md))).catch(() => {})
+      prepare(block, admin)
+    }
+    setAsk(null)
+    setReview(null)
+    setChecking(true)
+    try {
+      if (!page) throw new Error('Die Seite zu diesem Codeblock wurde nicht gefunden.')
+      const question = await codeCheck.check(page, block)
+      if (!shown.current) return // inzwischen woanders: nichts im Verborgenen starten
+      if (question) setReview({ block, ask: question, admin, next })
+      else next()
+    } catch (e) {
+      setRun({ admin, lines: [], running: false, started: new Date(), exit: null, ms: 0, error: `Nicht ausgeführt, die Prüfung ist fehlgeschlagen: ${e?.message ?? e}` })
+    } finally {
+      setChecking(false)
+    }
+  }
+
+  // Platzhalter zuerst abfragen; zuletzt benutzte Werte vorbelegen
+  async function prepare(block, admin) {
     // {{vault:Name}} setzt vault.rs ein; dafür muss der Tresor offen sein
-    if (node.textContent.includes('{{vault:') && !(await app?.unlockVault())) return
-    const names = placeholders(node.textContent)
-    if (!names.length) return go(node.textContent, admin)
+    if (block.code.includes('{{vault:') && !(await app?.unlockVault())) return
+    const names = placeholders(block.code)
+    if (!names.length) return go(block, admin)
     let last = {}
     try {
       last = JSON.parse((await db.getSetting('placeholders')) || '{}')
     } catch {}
-    setAsk({ admin, names, values: Object.fromEntries(names.map((n) => [n, last[n] ?? ''])) })
+    setAsk({ block, admin, names, values: Object.fromEntries(names.map((n) => [n, last[n] ?? ''])) })
   }
 
-  async function go(code, admin, values) {
+  async function go({ lang, code }, admin, values) {
     setAsk(null)
     if (values) {
       db.getSetting('placeholders')
@@ -146,8 +186,8 @@ export function CodeBlockView({ node, updateAttributes, editor, getPos }) {
         <span className="flex-1" />
         {runnable && (
           <>
-            <BarButton onClick={() => start(false)} disabled={run?.running} title="Ausführen" icon={Play} accent>Ausführen</BarButton>
-            <BarButton onClick={() => start(true)} disabled={run?.running} title="Als Administrator ausführen (Windows fragt nach)" icon={ShieldCheck}>Als Admin</BarButton>
+            <BarButton onClick={() => start(false)} disabled={run?.running || checking} title="Ausführen" icon={Play} accent>Ausführen</BarButton>
+            <BarButton onClick={() => start(true)} disabled={run?.running || checking} title="Als Administrator ausführen (Windows fragt nach)" icon={ShieldCheck}>Als Admin</BarButton>
           </>
         )}
         {chart && editor.isEditable && (
@@ -163,7 +203,8 @@ export function CodeBlockView({ node, updateAttributes, editor, getPos }) {
       </pre>
       {diagram && !empty && <Diagram code={node.textContent} />}
       {chart && <ChartBlock code={node.textContent} editor={editor} editable={editor.isEditable} editing={editing || empty} onChange={setCode} />}
-      {ask && <AskValues ask={ask} onRun={(values) => go(node.textContent, ask.admin, values)} onCancel={() => setAsk(null)} />}
+      {review && <CodeReview block={review.block} ask={review.ask} languages={LANGUAGES} action={review.admin ? 'Geprüft, als Admin ausführen' : 'Geprüft, ausführen'} onConfirm={review.next} onCancel={() => setReview(null)} />}
+      {ask && <AskValues ask={ask} onRun={(values) => go(ask.block, ask.admin, values)} onCancel={() => setAsk(null)} />}
       {run && <Output run={run} onClose={() => setRun(null)} onProtocol={toProtocol} />}
     </NodeViewWrapper>
   )

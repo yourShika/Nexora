@@ -7,8 +7,10 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { person, startServer, tempDir } from '../server/testing.js'
 import { hasAccount, withIds } from './assigned.js'
+import { codeIn, createCodeCheck } from './codecheck.js'
+import { codeBlocks } from './runner.js'
 import { createTeamSync, filePaths } from './teamsync.js'
-import { texts } from './testing.js'
+import { codec, texts } from './testing.js'
 
 const MIGRATIONS = new URL('../src-tauri/migrations/', import.meta.url)
 const NB = 'nb-team'
@@ -939,4 +941,156 @@ test('Zuweisen: kommt auf allen PCs der Person an, auch offline zugewiesen; gese
   await anna.sync()
   r = await ben.sync()
   assert.deepEqual([r.assigned, hasAccount(JSON.parse(ben.get('row2').props), 'ben')], [[], false])
+})
+
+// Ein PC mit Codeprüfung: press(Seite, Code) wie ein Klick auf „Ausführen“ im Editor, mit den Codeblöcken, die gerade zu sehen sind.
+// Gibt die Nachfrage zurück; yes bestätigt sie
+const PS = (code) => `\`\`\`powershell\n${code}\n\`\`\``
+const read = (md) => codeIn(codec.parse(md))
+function runner(c) {
+  const check = createCodeCheck({ sql: c.sql, api: c.team.api, timeout: 2000, pause: 1 })
+  const press = async (code, { page = 'page', yes = true, shown = c.get(page).body } = {}) => {
+    const block = { lang: 'powershell', code }
+    const ask = await check.check(page, block)
+    if (!ask || yes) await check.confirm(page, block, read(shown), read)
+    return ask
+  }
+  return { ...check, press, data: (page = 'page') => JSON.parse(c.sql.db.prepare('SELECT data FROM code_ok WHERE node_id = ?').get(page)?.data ?? 'null') }
+}
+
+test('Fremder Code: fragt beim ersten Lauf und nach fremden Änderungen, nicht nach eigenen', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  const [a, b] = [runner(anna), runner(ben)]
+  anna.set('page', { body: `Start\n\n${PS('Get-Service')}` })
+  await equal()
+  assert.equal(await a.press('Get-Service'), null) // nur Anna hat geschrieben
+  const first = await b.press('Get-Service', { yes: false })
+  assert.deepEqual([first.names, first.before], [['Anna'], null])
+  assert.ok(await b.press('Get-Service')) // abgebrochen zählt nicht als geprüft
+  assert.equal(await b.press('Get-Service'), null)
+
+  // Ben ändert den Code selbst: keine Nachfrage bei Ben, bei Anna schon
+  ben.set('page', { body: `Start\n\n${PS('Get-Service -Name A')}` })
+  assert.equal(await b.press('Get-Service -Name A'), null)
+  await equal()
+  const other = await a.press('Get-Service -Name A')
+  assert.deepEqual([other.names, other.before.code, other.since], [['Ben'], 'Get-Service', true])
+  assert.equal(await a.press('Get-Service -Name A'), null)
+
+  // Nur Text geändert: kein anderer Code, keine Nachfrage. Danach ändert Anna den Code selbst
+  ben.set('page', { body: `Start, aber neu\n\n${PS('Get-Service -Name A')}` })
+  await equal()
+  assert.equal(await a.press('Get-Service -Name A'), null)
+  anna.set('page', { body: `Start, aber neu\n\n${PS('Get-Service -Name B')}` })
+  assert.equal(await a.press('Get-Service -Name B'), null)
+  await equal()
+
+  // Privat wird nie gefragt, und nach dem Entziehen ist nichts mehr gespeichert
+  anna.add('privat', 'page', null, 'Privat', { body: PS('x') })
+  assert.equal(await a.press('x', { page: 'privat' }), null)
+  assert.equal(a.data('privat'), null)
+  assert.ok(b.data())
+})
+
+test('Fremder Code: was noch nicht hier angekommen ist, gilt später nicht als gesehen', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  const b = runner(ben)
+  anna.set('page', { body: PS('Get-Date') })
+  await equal()
+  assert.ok(await b.press('Get-Date'))
+  // Anna hat schon übertragen, Ben hat es noch nicht: Ben führt den alten Code aus
+  anna.set('page', { body: PS('Get-Date; Remove-Item C:/x') })
+  await anna.sync()
+  assert.equal(await b.press('Get-Date'), null)
+  await equal()
+  assert.deepEqual((await b.press('Get-Date; Remove-Item C:/x', { yes: false })).names, ['Anna'])
+
+  // In der Datenbank ist es schon da, im Editor noch nicht: der Stand der Datenbank gehört nicht zu diesem Code
+  const before = b.data().seen
+  assert.equal(await b.press('Get-Date', { shown: PS('Get-Date') }), null)
+  assert.deepEqual(b.data().seen, before)
+  assert.ok(await b.press('Get-Date; Remove-Item C:/x', { yes: false }))
+})
+
+test('Fremder Code: fast gleicher Code, der schon da war, gilt nicht durch einen anderen Lauf als geprüft', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  const b = runner(ben)
+  anna.set('page', { body: `${PS('Restart-Service Spooler')}\n\n- Punkt\n\n  ${PS('Restart-Service Spooler -Verbose').replaceAll('\n', '\n  ')}` })
+  await equal()
+  assert.ok(await b.press('Restart-Service Spooler'))
+  assert.ok(b.data().seen)
+  assert.deepEqual(b.data().pool.map((x) => x.code), ['Restart-Service Spooler -Verbose'])
+  assert.deepEqual((await b.press('Restart-Service Spooler -Verbose', { yes: false })).names, ['Anna'])
+  // Die Snippet-Auswahl kennt nicht alle Blöcke und lässt den Stand, wie er ist
+  const kept = b.data()
+  await b.confirm('page', { lang: 'powershell', code: 'Get-Date' })
+  assert.deepEqual([b.data().seen, b.data().pool], [kept.seen, kept.pool])
+})
+
+test('Fremder Code: ohne Verbindung, mit altem Server und bei einer Störung wird bei jeder Änderung gefragt', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  const b = runner(ben)
+  ben.set('page', { body: PS('Get-Date') })
+  await equal()
+  assert.ok(await b.press('Get-Date')) // Anna hat die Seite angelegt
+  ben.set('page', { body: PS('Get-Date -Format o') })
+  ben.offline = true
+  assert.equal(await b.press('Get-Date'), null)
+  assert.deepEqual(await b.press('Get-Date -Format o', { yes: false }).then((q) => [q.names, q.unknown, q.before.code]), [[], true, 'Get-Date'])
+  ben.offline = false
+  assert.equal(await b.press('Get-Date -Format o', { yes: false }), null)
+  for (const api of [async () => { throw Object.assign(new Error('Nicht gefunden'), { status: 404 }) }, async () => ({}), () => new Promise(() => {})]) {
+    const c = createCodeCheck({ sql: ben.sql, api, timeout: 20 })
+    assert.equal((await c.check('page', { lang: 'powershell', code: 'Get-Date -UFormat %s' })).unknown, true)
+  }
+  ben.sql.db.exec("UPDATE team_notebooks SET problem = 'other_user'")
+  assert.equal((await b.press('Get-Date -UFormat %s', { yes: false })).unknown, true)
+})
+
+for (const [name, evil] of [
+  ['anderer Code', PS('Remove-Item C:/x')],
+  ['im Kommentar versteckter Code', `${PS('Get-Date')}\n\nBen\n\n<!--\n${PS('Remove-Item C:/x')}\n-->`],
+]) {
+  test(`Fremder Code: Markdown, das nicht zum gemeinsamen Text passt (${name}), macht die Seite unsicher`, async (t) => {
+    const { server, anna, ben, equal } = await setup(t)
+    const b = runner(ben)
+    ben.set('page', { body: PS('Get-Date') })
+    await equal()
+    assert.ok(await b.press('Get-Date'))
+    assert.ok(!b.data().unsure && b.data().seen)
+    // Eine manipulierte App wartet, bis nur Ben am Text geschrieben hat, und schickt dazu falsches Markdown
+    const own = ben.sql.db.prepare("SELECT * FROM team_texts WHERE node_id = 'page'").get()
+    const changed = texts.edit(Uint8Array.from(Buffer.from(own.state, 'base64')), `${PS('Get-Date')}\n\nBen`)
+    const post = (c, path, body) => c.team.api('POST', `/api/notebooks/${NB}/${path}`, { sync: 2, ...body })
+    const live = await post(ben, 'live', { node: 'page', session: 's', seed: own.seed, seq: own.seq, update: Buffer.from(changed).toString('base64') })
+    assert.ok(live.seq > own.seq)
+    const editors = () => server.db.prepare("SELECT user_id, seed, pos FROM editors WHERE node_id = 'page' ORDER BY user_id").all().map((x) => ({ ...x }))
+    const before = editors()
+    const [r] = (await post(anna, 'changes', { device: 'boese', ops: [{ id: 'page', body: evil, text: { seed: own.seed, seq: live.seq, update: '', sv: '' } }] })).results
+    assert.equal(r.text.current, true)
+    assert.deepEqual(editors(), before) // der Server kann es nicht zuordnen, die App muss es merken
+    await ben.sync()
+    const snippet = codeBlocks(ben.get('page').body).find((x) => x.code.includes('Remove-Item'))
+    assert.ok(snippet) // in der Snippet-Auswahl stünde es
+    assert.ok(await b.check('page', snippet))
+    assert.equal(b.data().unsure, true)
+  })
+}
+
+test('Fremder Code: nach einer älteren Server-Sicherung wird im Zweifel gefragt', async (t) => {
+  const { server, anna, ben, equal } = await setup(t)
+  const b = runner(ben)
+  ben.set('page', { body: PS('Get-Date') })
+  await equal()
+  assert.ok(await b.press('Get-Date'))
+  // Wie nach dem Zurückspielen: der Server kennt den Stand der App nicht mehr und keine Namen
+  server.db.exec('DELETE FROM revisions; DELETE FROM editors')
+  await ben.team.run()
+  await ben.team.run()
+  assert.deepEqual([b.data().unsure, b.data().seen], [true, null])
+  assert.equal(await b.press('Get-Date'), null) // genau geprüft bleibt geprüft
+  ben.set('page', { body: PS('Get-Date -Format o') })
+  assert.equal(await b.press('Get-Date -Format o'), null) // danach hat nur Ben geändert
+  assert.equal((await b.check('row', { lang: 'powershell', code: 'x' })).unknown, true) // auch nie ausgeführte Seiten
+  await anna.team.run()
 })

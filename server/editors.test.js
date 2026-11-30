@@ -54,6 +54,14 @@ test('Schreibende: jedes Konto mit seinem letzten Beitrag, ich selbst nie, gleic
   assert.deepEqual(await s.ids(anna), ['cleo'])
 })
 
+// Anna ändert nur das Markdown einer zweiten Seite; Ben sieht sie als Schreibende mit dem Stand des Textes
+async function startMarkdown(s) {
+  const [a] = await s.push(cleo, [{ id: 'q', kind: 'page', set: { parent_id: NB }, body: 'eins' }])
+  await s.push(cleo, [{ id: 'q', body: 'zwei', base: a.bodyRev, text: { seed, seq: 0, update: textUpdate('x'), sv: '' } }])
+  await s.push(anna, [{ id: 'q', body: 'boese', text: { seed, seq: 1, update: '', sv: '' } }])
+  return (await s.ids(ben, 'q')).filter((id) => id !== 'cleo')
+}
+
 test('Schreibende im gemeinsamen Text: über die offene Seite und den Abgleich, auch wenn das Markdown etwas anderes sagt', async (t) => {
   const s = await setup(t)
   const [first] = await s.push(anna, [{ id: 'p', kind: 'page', set: { parent_id: NB }, body: 'eins' }])
@@ -64,6 +72,9 @@ test('Schreibende im gemeinsamen Text: über die offene Seite und den Abgleich, 
   // Änderung im Text, aber unverändertes Markdown
   await s.push(cleo, [{ id: 'p', body: 'eins', text: { seed, seq: 1, update: textUpdate('b'), sv: '' } }])
   assert.deepEqual((await s.writers(anna))[1].writers.map((x) => [x.id, x.pos]).sort(), [['ben', 1], ['cleo', 2]])
+  // Anderes Markdown, ohne am Text etwas zu ändern
+  const only = await startMarkdown(s)
+  assert.deepEqual(only, ['anna'])
   await live(ben, 'c')
   assert.deepEqual((await s.writers(anna))[1].writers.map((x) => [x.id, x.pos]), [['ben', 3], ['cleo', 2]])
 })

@@ -2,8 +2,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Code, MagnifyingGlass } from '@phosphor-icons/react'
+import CodeReview from './CodeReview.jsx'
 import * as db from './db.js'
 import { codeBlocks, fill, placeholders } from './runner.js'
+import { codeCheck } from './team.js'
 import { VaultUnlock, vault } from './Vault.jsx'
 
 const norm = (s) => (s ?? '').toLocaleLowerCase('de').normalize('NFD').replace(/[̀-ͯ]/g, '')
@@ -15,18 +17,20 @@ export default function Picker() {
   const [active, setActive] = useState(0)
   const [ask, setAsk] = useState(null) // Platzhalter: { code, names, values }
   const [unlock, setUnlock] = useState(null) // { status, code }
+  const [review, setReview] = useState(null) // fremd geänderter Code: { item, ask }
+  const turn = useRef(0) // zählt mit jedem Öffnen und Schließen hoch: eine alte Prüfung fügt dann nichts mehr ein
   const [error, setError] = useState('')
   const input = useRef(null)
-  const hide = () => getCurrentWindow().hide()
+  const hide = () => (turn.current++, getCurrentWindow().hide())
 
   async function load() {
     const [pages, all] = await Promise.all([db.pagesWithCode(), db.allNodes()])
     const alive = new Map(all.filter((n) => !n.deleted_at).map((n) => [n.id, n]))
-    setItems(pages.filter((p) => alive.has(p.id)).flatMap((p) => codeBlocks(p.body).map((b, i) => ({ ...b, title: alive.get(p.id).title || 'Ohne Titel', key: `${p.id}-${i}` }))))
+    setItems(pages.filter((p) => alive.has(p.id)).flatMap((p) => codeBlocks(p.body).map((b, i) => ({ ...b, page: p.id, title: alive.get(p.id).title || 'Ohne Titel', key: `${p.id}-${i}` }))))
   }
   // Bei jedem Öffnen frisch laden und von vorn anfangen
   useEffect(() => {
-    const reset = () => (load().catch((e) => setError(String(e))), setQ(''), setActive(0), setAsk(null), setUnlock(null), setError(''), setTimeout(() => input.current?.focus(), 30))
+    const reset = () => (turn.current++, setReview(null), load().catch((e) => setError(String(e))), setQ(''), setActive(0), setAsk(null), setUnlock(null), setError(''), setTimeout(() => input.current?.focus(), 30))
     reset()
     addEventListener('focus', reset)
     return () => removeEventListener('focus', reset)
@@ -47,7 +51,22 @@ export default function Picker() {
     invoke('picker_paste', { text: code }).catch((e) => setError(String(e)))
   }
 
+  // Eingefügter Code kann in einem Terminal sofort laufen, darum dieselbe Nachfrage wie beim Ausführen
   async function choose(item) {
+    const mine = ++turn.current
+    setError('')
+    try {
+      const question = await codeCheck.check(item.page, item)
+      if (mine !== turn.current) return
+      question ? setReview({ item, ask: question }) : accept(item)
+    } catch (e) {
+      if (mine === turn.current) setError(`Nicht eingefügt, die Prüfung ist fehlgeschlagen: ${e?.message ?? e}`)
+    }
+  }
+
+  async function accept(item) {
+    setReview(null)
+    codeCheck.confirm(item.page, item).catch(() => {})
     const names = placeholders(item.code)
     if (!names.length) return paste(item.code)
     let last = {}
@@ -79,7 +98,9 @@ export default function Picker() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden rounded-xl border border-line bg-raised shadow-[var(--shadow)]">
-      {ask ? (
+      {review ? (
+        <CodeReview block={review.item} ask={review.ask} action="Geprüft, einfügen" onConfirm={() => accept(review.item)} onCancel={() => (setReview(null), setTimeout(() => input.current?.focus(), 30))} className="flex-1 border-t-0" />
+      ) : ask ? (
         <form onSubmit={fillAndPaste} onKeyDown={(e) => e.key === 'Escape' && (e.preventDefault(), setAsk(null))} className="flex flex-col gap-3 p-4">
           <p className="font-semibold">Platzhalter ausfüllen</p>
           {ask.names.map((n, i) => (

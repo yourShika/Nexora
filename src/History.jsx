@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { ArrowCounterClockwise, ClockCounterClockwise, PencilSimpleLine, X } from '@phosphor-icons/react'
 import * as db from './db.js'
+import { DiffLines } from './CodeReview.jsx'
 import { collapse, diffLines } from './diff.js'
 import { readable } from './free.js'
 import { team as teamSync } from './team.js'
@@ -136,20 +137,7 @@ export default function History({ nodeId, team = null, canRestore = true, curren
                   <ArrowCounterClockwise size={15} /> Wiederherstellen
                 </button>
               </div>
-              <pre className="flex-1 overflow-auto px-2 pb-6 font-mono text-xs leading-5">
-                {diff.map((d, i) =>
-                  d.type === 'gap' ? (
-                    <div key={i} className="px-2 py-0.5 text-faint">… {d.count} unveränderte Zeilen</div>
-                  ) : (
-                    <div
-                      key={i}
-                      className={`whitespace-pre-wrap break-words px-2 ${d.type === 'del' ? 'bg-[color-mix(in_srgb,var(--danger)_12%,transparent)] text-danger' : d.type === 'add' ? 'bg-[color-mix(in_srgb,var(--accent)_14%,transparent)]' : 'text-muted'}`}
-                    >
-                      {d.type === 'del' ? '− ' : d.type === 'add' ? '+ ' : '  '}{d.text || ' '}
-                    </div>
-                  ),
-                )}
-              </pre>
+              <DiffLines diff={diff} className="flex-1 px-2 pb-6" />
             </>
           )}
         </>

@@ -403,6 +403,8 @@ function applyOp(db, me, nb, op, device) {
       if (current) {
         if (op.body !== n.body) {
           n.authors = keepVersion(db, nb.id, n, JSON.parse(t.writers))
+          // Nur das Markdown ist anders, am Text hat niemand geschrieben: dafür steht, wer es schickt
+          if (!changed && t.writers === '[]') wrote(db, me, nb.id, op.id, seed, t.seq)
           Object.assign(n, { body: op.body, body_base: null, body_device: device, newBody: true })
         }
         db.prepare("UPDATE texts SET body_seq = seq, sent_seq = seq, writers = '[]' WHERE notebook_id = ? AND node_id = ?").run(nb.id, op.id)
