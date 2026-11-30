@@ -11,7 +11,7 @@ import { HttpError } from './errors.js'
 import { receive, sendFile } from './files.js'
 import { invitationMail, sendMail } from './mail.js'
 import {
-  adminNotebooks, checkPath, createNotebook, endNotebook, fileInfo, getShares, holdPage, live, people, pull, push, putFile, setOwner, setShare, status,
+  adminNotebooks, checkPath, createNotebook, endNotebook, fileInfo, getShares, holdPage, live, members, people, pull, push, putFile, seen, setOwner, setShare, status,
   version, versions, watchStatus,
 } from './notebooks.js'
 import { EMAIL, publicSmtp, read, save, smtpForSending } from './settings.js'
@@ -154,6 +154,8 @@ export function createServer(cfg) {
     ['GET', '/api/people', user, ({ me }) => people(db, me)],
     ['GET', '/api/notebooks', user, ({ me }) => status(db, me)],
     ['POST', '/api/notebooks/status', user, ({ me, body, ...open }) => watchStatus(db, me, body, open)],
+    ['POST', '/api/notebooks/seen', user, ({ me, body }) => seen(db, me, body)],
+    ['GET', `/api/notebooks/${ID}/members`, user, ({ me, id }) => members(db, me, id)],
     ['POST', '/api/notebooks', user, ({ me, body }) => createNotebook(db, me, body)],
     ['DELETE', `/api/notebooks/${ID}`, user, ({ me, id }) => endNotebook(db, me, id)],
     ['GET', `/api/notebooks/${ID}/shares`, user, ({ me, id }) => getShares(db, me, id)],

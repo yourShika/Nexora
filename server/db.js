@@ -62,6 +62,12 @@ const MIGRATIONS = [
    CREATE INDEX versions_node ON versions (notebook_id, node_id, id);
    CREATE INDEX versions_time ON versions (created_at);
    ALTER TABLE nodes ADD COLUMN authors TEXT NOT NULL DEFAULT '[]';`,
+  // Neue Zuweisungen je Person (siehe assign.js), bis sie gesehen sind
+  `CREATE TABLE assignments (
+     notebook_id TEXT NOT NULL, node_id TEXT NOT NULL, user_id TEXT NOT NULL, by_name TEXT NOT NULL, at TEXT NOT NULL, seen_at TEXT,
+     PRIMARY KEY (notebook_id, node_id, user_id)
+   );
+   CREATE INDEX assignments_user ON assignments (user_id, seen_at);`,
 ]
 
 // Ortszeit für Dateinamen: JJJJMMTT-HHMMSS

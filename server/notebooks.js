@@ -1,6 +1,7 @@
 // Team-Notizbücher: Rechte, Freigaben und Abgleich. Der Server prüft bei jedem Aufruf das Recht am Notizbuch;
 // Server-Admins haben ohne eigenes Recht keinen Zugriff auf Inhalte
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { assignedIds, markSeen, openAssigned, trackAssigned } from './assign.js'
 import { audit, getSetting, setSetting, tx } from './db.js'
 import { HttpError } from './errors.js'
 import { poke, until } from './live.js'
@@ -64,7 +65,8 @@ export function status(db, me, known = []) {
     const nb = row(db, id)
     missing[id] = !nb ? 'unknown_notebook' : nb.ended_at ? 'ended' : 'no_access'
   }
-  return { sync: SYNC, serverId: serverId(db), me: { id: me.id, name: me.name }, notebooks, missing }
+  const mine = new Set(notebooks.map((n) => n.id))
+  return { sync: SYNC, serverId: serverId(db), me: { id: me.id, name: me.name }, notebooks, missing, assigned: openAssigned(db, me, (id) => mine.has(id)) }
 }
 
 // Wartet, bis sich etwas geändert hat, was diese Person sehen darf. tag steht für die letzte Antwort
@@ -113,7 +115,7 @@ export function createNotebook(db, me, { id, title }) {
     // damit ein alter Stand auf einem anderen PC nicht zufällig passt
     if (old && old.owner_id !== me.id) throw new HttpError(409, 'Dieses Notizbuch hat schon jemand anderes geteilt.', { code: 'exists' })
     if (old) {
-      for (const t of ['shares', 'nodes', 'activity', 'files', 'revisions', 'texts', 'versions']) db.prepare(`DELETE FROM ${t} WHERE notebook_id = ?`).run(id)
+      for (const t of ['shares', 'nodes', 'activity', 'files', 'revisions', 'texts', 'versions', 'assignments']) db.prepare(`DELETE FROM ${t} WHERE notebook_id = ?`).run(id)
       db.prepare('UPDATE notebooks SET title = ?, ended_at = NULL, created_at = ? WHERE id = ?').run(title, now(), id)
       bump(db, id)
     } else db.prepare('INSERT INTO notebooks (id, title, owner_id, created_at) VALUES (?, ?, ?, ?)').run(id, title, me.id, now())
@@ -152,6 +154,22 @@ export function people(db, me) {
     users: db.prepare("SELECT id, name, email FROM users WHERE status = 'active' ORDER BY name COLLATE NOCASE").all(),
     groups: [...me.groups].sort((a, b) => a.localeCompare(b, 'de')),
   }
+}
+
+// Wer in einem Notizbuch zuständig sein kann: aktive Konten mit Zugriff, über Gruppen nach ihrem letzten Anmelden.
+// label ist im Notizbuch eindeutig, bei gleichem Namen mit Mailadresse
+export function members(db, me, id) {
+  const nb = need(db, me, id, 'edit')
+  const list = db.prepare("SELECT id, name, email, groups FROM users WHERE status = 'active' ORDER BY name COLLATE NOCASE, id").all()
+    .filter((u) => levelOf(db, { id: u.id, groups: json(u.groups) ?? [] }, nb))
+  const same = (u) => list.filter((x) => x.name.toLowerCase() === u.name.toLowerCase()).length > 1
+  return { members: list.map((u) => ({ id: u.id, name: u.name, label: same(u) ? `${u.name} (${u.email ?? u.id.slice(0, 8)})` : u.name })) }
+}
+
+export function seen(db, me, { items }) {
+  if (!Array.isArray(items) || items.length > 200 || !items.every((i) => isObject(i) && ['notebook', 'node', 'at'].every((k) => text(100)(i[k])))) throw bad('Ungültige Liste')
+  tx(db, () => markSeen(db, me, items))
+  poke('status')
 }
 
 const activeUser = (db, id) => {
@@ -410,6 +428,12 @@ function applyOp(db, me, nb, op, device) {
   db.prepare(`INSERT OR REPLACE INTO nodes (notebook_id, id, rev, gone, kind, parent_id, title, icon, color, cover, locked, template, props, config, sort, deleted_at, created_at, body, body_rev, body_base, body_device, updated_by, authors)
     VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(nb.id, n.id, rev, n.kind, n.parent_id, n.title, n.icon, n.color, n.cover, n.locked, n.template, n.props, n.config, n.sort, n.deleted_at, n.created_at, n.body, n.newBody || !old ? rev : n.body_rev, n.body_base, n.body_device, me.id, n.authors)
+  if (n.kind === 'row') {
+    trackAssigned(db, me, nb.id, n.id, old && !old.gone ? assignedIds(old.props) : new Set(), assignedIds(n.props), (who) => {
+      const u = db.prepare("SELECT id, groups FROM users WHERE id = ? AND status = 'active'").get(who)
+      return !!u && !!levelOf(db, { id: u.id, groups: json(u.groups) ?? [] }, nb)
+    })
+  }
   if (isRoot && 'title' in set) db.prepare('UPDATE notebooks SET title = ? WHERE id = ?').run(n.title, nb.id)
   const out = { id: n.id, rev, bodyRev: n.newBody || !old ? rev : n.body_rev }
   if (conflict) out.conflict = true
