@@ -30,6 +30,7 @@ import { Mentions } from './Mentions.jsx'
 import { assetUrl, imagePng, isImage, relativeSrc, saveImage } from './images.js'
 import { Attachment, saveAttachment } from './Attachment.jsx'
 import { Drawing } from './Drawing.jsx'
+import { DrawingStroke } from './drawingnode.js'
 import { VaultRef } from './Vault.jsx'
 import Menu, { MenuItem } from './Menu.jsx'
 import { useApp } from './ctx.js'
@@ -196,6 +197,7 @@ const extensions = [
   Bild,
   Attachment,
   Drawing,
+  DrawingStroke,
   PageLink,
   PageLinkSuggest,
   Mentions,

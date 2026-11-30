@@ -58,9 +58,10 @@ test('Leere Seite, Leeren und Wiederfüllen', async () => {
   assert.equal(texts.body(texts.edit(empty, 'neu')), 'neu')
 })
 
-test('Gemeinsamer Text nur bei normalen, nicht riesigen Seiten und Listenpunkten', () => {
+test('Gemeinsamer Text bei Seiten und Listenpunkten, auch freien, aber nicht bei riesigen', () => {
   assert.ok(canShare('page', '') && canShare('row', 'x'))
-  assert.ok(!canShare('section', 'x') && !canShare('page', '<!-- nexora:canvas -->\n') && !canShare('page', 'x'.repeat(400_001)))
+  assert.ok(canShare('page', '<!-- nexora:canvas -->\n'))
+  assert.ok(!canShare('section', 'x') && !canShare('page', 'x'.repeat(400_001)))
 })
 
 test('Bilder gehen nie verloren: allein, mit Bildunterschrift, mitten im Text, in Listen, auch beim Zusammenführen', async () => {

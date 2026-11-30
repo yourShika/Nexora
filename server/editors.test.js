@@ -24,7 +24,7 @@ async function setup(t) {
     await s.push(anna, [{ id, kind: 'notebook', set: { title: 'Team' } }], id)
   }
   s.push = async (who, ops, id = NB) => {
-    const [status, r] = await s.call('POST', `/api/notebooks/${id}/changes`, who, { sync: 2, device: `pc-${who.length}`, ops })
+    const [status, r] = await s.call('POST', `/api/notebooks/${id}/changes`, who, { sync: 3, device: `pc-${who.length}`, ops })
     assert.equal(status, 200, JSON.stringify(r))
     return r.results
   }
@@ -65,7 +65,7 @@ async function startMarkdown(s) {
 test('Schreibende im gemeinsamen Text: über die offene Seite und den Abgleich, auch wenn das Markdown etwas anderes sagt', async (t) => {
   const s = await setup(t)
   const [first] = await s.push(anna, [{ id: 'p', kind: 'page', set: { parent_id: NB }, body: 'eins' }])
-  const live = (who, word) => s.call('POST', `/api/notebooks/${NB}/live`, who, { sync: 2, node: 'p', session: 's', seed, base: first.bodyRev, update: word && textUpdate(word) })
+  const live = (who, word) => s.call('POST', `/api/notebooks/${NB}/live`, who, { sync: 3, node: 'p', session: 's', seed, base: first.bodyRev, update: word && textUpdate(word) })
   assert.equal((await live(ben, 'a'))[1].seq, 1)
   await live(cleo) // schaut nur
   assert.deepEqual((await s.writers(anna))[1].writers.map((x) => [x.id, x.seed, x.pos]), [['ben', seed, 1]])

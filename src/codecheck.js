@@ -8,18 +8,24 @@
 //   gemeinsamen Text). Das setzt der Abgleich, siehe doubt
 // Ohne Tauri und React, damit die Tests es mit echten Datenbanken und dem echten Server prüfen können
 import { diffLines } from './diff.js'
+import { isFree, parseBoxes } from './free.js'
 
 const MAX = 100
 const EMPTY = { ok: [], seen: null, pool: [], unsure: false }
 
 const same = (a, b) => a.lang === b.lang && a.code === b.code
 const bare = ({ lang, code }) => ({ lang, code })
+// Auf freien Seiten stehen die Kästen im Fenster in anderer Reihenfolge
+const listed = (blocks) => JSON.stringify(blocks.map((b) => JSON.stringify(bare(b))).sort())
 
 // Alle Codeblöcke eines Textes aus dem Editor (JSON)
 export const codeIn = (json) =>
   json.type === 'codeBlock'
     ? [{ lang: json.attrs?.language || 'plaintext', code: (json.content ?? []).map((t) => t.text ?? '').join('') }]
     : (json.content ?? []).flatMap(codeIn)
+
+// Dasselbe für das gespeicherte Markdown, auf freien Seiten aus allen Kästen
+export const codeOf = (md, parse) => (isFree(md) ? parseBoxes(md).flatMap((b) => codeIn(parse(b.md))) : codeIn(parse(md)))
 
 // Ähnlichkeit von 0 bis 1 über gemeinsame Wörter, gleiche Wörter zählen so oft, wie sie vorkommen
 export function likeness(a, b) {
@@ -138,7 +144,7 @@ export function createCodeCheck({ sql, api, timeout = 5000, pause = 700 }) {
         let here = false
         if (blocks && synced) {
           try {
-            here = JSON.stringify(parse(row.body).map(bare)) === JSON.stringify(blocks.map(bare))
+            here = listed(parse(row.body)) === listed(blocks)
           } catch {
             // nicht lesbar: der alte Stand bleibt
           }

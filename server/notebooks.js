@@ -8,8 +8,8 @@ import { poke, until } from './live.js'
 import { addUpdate, b64, bytes, checkSeed, cleanVersions, dropText, getText, keepVersion, listVersions, missing, oneVersion, otherEditors, wrote } from './texts.js'
 
 // Stand des Abgleichs. Ältere Apps kennen gemeinsame Texte nicht und würden sie überschreiben
-export const SYNC = 2
-const CANVAS = '<!-- nexora:canvas -->' // freie Seite (src/free.js): hat keinen gemeinsamen Text
+export const SYNC = 3
+const CANVAS = '<!-- nexora:canvas -->' // freie Seite (src/free.js). Wechselt eine Seite die Art, beginnt ihr gemeinsamer Text neu
 const LEVELS = { read: 1, edit: 2, manage: 3 }
 const LEVEL_NAMES = { read: 'Lesen', edit: 'Bearbeiten', manage: 'Verwalten' }
 const ID = /^[\w-]{1,64}$/
@@ -311,7 +311,7 @@ function checkOp(op, id) {
   if (op.body !== undefined && !text(MAX_BODY)(op.body)) throw bad('Der Text eines Eintrags ist zu groß (höchstens 8 MB)')
   if (op.base !== undefined && op.base !== null && !Number.isSafeInteger(op.base)) throw bad('Ungültiger Stand des Textes')
   if (op.text !== undefined) {
-    if (!isObject(op.text) || op.body === undefined || op.body.startsWith(CANVAS) || !Number.isSafeInteger(op.text.seq)) throw bad('Ungültiger gemeinsamer Text')
+    if (!isObject(op.text) || op.body === undefined || !Number.isSafeInteger(op.text.seq)) throw bad('Ungültiger gemeinsamer Text')
     checkSeed(op.text.seed)
     bytes(op.text.update)
     bytes(op.text.sv)
@@ -412,8 +412,8 @@ function applyOp(db, me, nb, op, device) {
       // Nichts Neues: keine neue Nummer, sonst holen alle den Eintrag noch einmal
       if (old && !changed && !n.newBody && !old.gone && !Object.keys(op.set ?? {}).length && known?.body_seq === known?.seq) return { id: n.id, rev: n.rev, bodyRev: n.body_rev, text: shared }
     }
-  } else if (known && op.body !== undefined && op.body !== n.body && !(op.body.startsWith(CANVAS) && op.base === n.body_rev && known.body_seq === known.seq)) {
-    conflict = true // gemeinsamer Text: einfach ersetzen darf ihn nur, wer ihn zur freien Seite macht
+  } else if (known && op.body !== undefined && op.body !== n.body && !(op.body.startsWith(CANVAS) !== n.body.startsWith(CANVAS) && op.base === n.body_rev && known.body_seq === known.seq)) {
+    conflict = true // gemeinsamer Text: einfach ersetzen darf ihn nur, wer die Seite zur freien oder wieder zur normalen macht
   } else if (op.body !== undefined && op.body !== n.body) {
     const base = op.base ?? null
     // Ging nur die Antwort verloren, kommt der Text vom selben PC noch einmal mit demselben alten Stand: kein Konflikt
@@ -606,7 +606,7 @@ export function live(db, who, id, body, { res, check }) {
     need(db, me, id, change.length || caret ? 'edit' : 'read')
     const n = page()
     const t = getText(db, id, node)
-    if (t ? t.seed !== seed : base !== n.body_rev || n.body.startsWith(CANVAS)) throw replaced()
+    if (t ? t.seed !== seed : base !== n.body_rev) throw replaced()
     if (change.length && addUpdate(db, me, id, node, seed, change)[1]) {
       poke(key)
       publishSoon(db, id, node)

@@ -9,16 +9,18 @@ import * as Y from 'yjs'
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap'
 import { Fragment, Mark, Node } from '@tiptap/pm/model'
 import { diffLines } from './diff.js'
-import { isFree, searchText } from './free.js'
+import { strokesOf } from './drawingnode.js'
+import { drawingLine, isFree, searchText } from './free.js'
 import { codeBlocks } from './runner.js'
+import { cleanBoxes, isFreeDoc, normalFree, readFree, startFree, writeFree } from './teamfree.js'
 
 export const FIELD = 'default' // wie in @tiptap/extension-collaboration
 export const REMOTE = 'remote' // Herkunft von Änderungen, die schon auf dem Server sind
 const START = 1
 const MAX = 400_000 // sehr lange Seiten bleiben beim einfachen Abgleich, sonst ruckelt das Tippen
 
-// Seiten und Listenpunkte mit fließendem Text; freie Seiten werden weiter nacheinander bearbeitet
-export const canShare = (kind, body) => ['page', 'row'].includes(kind) && !isFree(body) && body.length <= MAX
+// Seiten und Listenpunkte, freie Seiten auch (siehe teamfree.js). Nur sehr große werden weiter nacheinander bearbeitet
+export const canShare = (kind, body) => ['page', 'row'].includes(kind) && body.length <= MAX
 
 export function toB64(bytes) {
   let out = ''
@@ -51,10 +53,24 @@ function lift(node) {
   return out
 }
 
+// Unveränderte Zeichnungen aus dem vorhandenen Stand übernehmen. Ihr Altbestand (siehe drawingnode.js) würde sonst
+// umgewandelt, und machen das zwei PCs gleichzeitig, stünden die Striche doppelt da
+function keepDrawings(node, old) {
+  const known = new Map()
+  const key = (n) => drawingLine({ h: n.attrs.h, ink: strokesOf(n) })
+  old.descendants((n) => {
+    if (n.type.name === 'drawing' && n.attrs.ink.length) known.set(key(n), n)
+  })
+  if (!known.size) return node
+  const swap = (n) => (n.type.name === 'drawing' ? known.get(key(n)) ?? n : n.isLeaf || n.isTextblock ? n : n.copy(Fragment.from(kids(n).map(swap))))
+  return swap(node)
+}
+
 const kids = (node) => Array.from({ length: node.childCount }, (_, i) => node.child(i))
 // Ist b die geänderte Fassung von a (und nicht etwas Neues an seiner Stelle)?
 function alike(a, b) {
   if (a.type !== b.type) return false
+  if (a.type.name === 'drawing') return true // auch eine noch leere
   if (!a.isTextblock) return a.childCount > 0 && kids(a).some((x) => kids(b).some((y) => x.eq(y) || (x.childCount < 4 && alike(x, y))))
   const [x, y] = [a.textContent, b.textContent]
   const max = Math.min(x.length, y.length)
@@ -107,24 +123,41 @@ export function createTexts(codec) {
     doc.transact(() => states.forEach((s) => s.length && Y.applyUpdate(doc, s)), REMOTE)
     return doc
   }
-  const root = (doc) => yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment(FIELD), codec.schema)
+  const root = (text) => yXmlFragmentToProseMirrorRootNode(text, codec.schema)
   // Wirft, wenn sich das Markdown nicht nach den Regeln des Editors darstellen lässt
   const toNode = (md) => {
     const [node] = lift(Node.fromJSON(codec.schema, parse(md)))
     if (node.childCount) node.check() // ganz leer ist erlaubt
     return node
   }
-  const write = (doc, md, origin) => {
-    const target = toNode(md)
-    doc.transact(() => {
-      const put = (node) => updateYFragment(doc, doc.getXmlFragment(FIELD), node, { mapping: new Map(), isOMark: new Map() })
-      if (doc.getXmlFragment(FIELD).length) for (const stage of stages(root(doc), target)) put(stage)
+  // Ein Text: die ganze normale Seite oder ein Kasten einer freien Seite
+  const readText = (text) => serialize(root(text).toJSON())
+  const writeText = (text, md) => {
+    const plain = toNode(md)
+    const put = (node) => updateYFragment(text.doc, text, node, { mapping: new Map(), isOMark: new Map() })
+    if (text.length) {
+      const target = keepDrawings(plain, root(text))
+      for (const stage of stages(root(text), target)) put(stage)
       put(target)
+    } else put(plain)
+  }
+  const normalText = (md) => serialize(toNode(md).toJSON())
+  const normal = (md) => (isFree(md) ? normalFree(md, normalText) : normalText(md))
+  const read = (doc) => (isFreeDoc(doc) ? readFree(doc, readText) : readText(doc.getXmlFragment(FIELD)))
+  const put = (doc, md, origin, ids) => {
+    const want = normal(md) // wirft vor der ersten Änderung, wenn es nicht geht
+    doc.transact(() => {
+      if (!isFree(md)) return writeText(doc.getXmlFragment(FIELD), md)
+      cleanBoxes(doc)
+      writeFree(doc, md, { read: readText, write: writeText, ids })
     }, origin)
     // Lieber kein gemeinsamer Text als einer, in dem etwas fehlt
-    if (read(doc) !== serialize(target.toJSON())) throw new Error('Dieser Text lässt sich nicht verlustfrei gemeinsam bearbeiten')
+    if (read(doc) !== want) throw new Error('Dieser Text lässt sich nicht verlustfrei gemeinsam bearbeiten')
   }
-  const read = (doc) => serialize(root(doc).toJSON())
+  const write = (doc, md, origin) => {
+    if (isFreeDoc(doc) !== isFree(md)) throw new Error('Freie und normale Seiten haben verschiedene gemeinsame Texte')
+    put(doc, md, origin)
+  }
   const state = (doc) => Y.encodeStateAsUpdate(doc)
 
   return {
@@ -132,12 +165,14 @@ export function createTexts(codec) {
     async seed(md) {
       const doc = new Y.Doc()
       doc.clientID = START
-      write(doc, md)
+      if (isFree(md)) startFree(doc)
+      put(doc, md, null, (name) => name)
       // Beim Herauslösen (lift) dürfen nur Leerzeilen und Leerzeichen dazukommen; write() hat den Rest Zeichen für Zeichen geprüft
       const solid = (text) => text.replace(/\s+/g, '')
-      if (solid(read(doc)) !== solid(serialize(parse(md)))) throw new Error('Dieser Text sähe gemeinsam bearbeitet anders aus')
+      const today = isFree(md) ? normalFree(md, (text) => serialize(parse(text))) : serialize(parse(md))
+      if (solid(read(doc)) !== solid(today)) throw new Error('Dieser Text sähe gemeinsam bearbeitet anders aus')
       // Das Markdown muss wieder genau diesen Text ergeben, sonst ändert jede Änderung von außen auch anderes mit
-      if (read(doc) !== serialize(toNode(read(doc)).toJSON())) throw new Error('Dieser Text wäre beim nächsten Öffnen anders')
+      if (read(doc) !== normal(read(doc))) throw new Error('Dieser Text wäre beim nächsten Öffnen anders')
       const bytes = state(doc)
       const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
       return { seed: [...hash].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join(''), state: bytes }
@@ -154,7 +189,7 @@ export function createTexts(codec) {
     matches(bytes, md) {
       try {
         const body = read(open(bytes))
-        return md === body || (serialize(toNode(md).toJSON()) === body && JSON.stringify(codeBlocks(md)) === JSON.stringify(codeBlocks(body)))
+        return md === body || (isFree(md) === isFree(body) && normal(md) === body && JSON.stringify(codeBlocks(md)) === JSON.stringify(codeBlocks(body)))
       } catch {
         return false
       }

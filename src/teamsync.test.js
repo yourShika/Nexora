@@ -7,14 +7,16 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { person, startServer, tempDir } from '../server/testing.js'
 import { hasAccount, withIds } from './assigned.js'
-import { codeIn, createCodeCheck } from './codecheck.js'
+import { codeIn, codeOf, createCodeCheck } from './codecheck.js'
+import { parseBoxes, parseInk, serializeBoxes } from './free.js'
 import { codeBlocks } from './runner.js'
 import { createTeamSync, filePaths } from './teamsync.js'
 import { codec, texts } from './testing.js'
 
 const MIGRATIONS = new URL('../src-tauri/migrations/', import.meta.url)
 const NB = 'nb-team'
-const FREE = '<!-- nexora:canvas -->\n' // freie Seite: kein gemeinsamer Text
+const FREE = '<!-- nexora:canvas -->\n'
+const BIG = `${'x'.repeat(400_000)}\n\n` // zu groß für einen gemeinsamen Text: wird nacheinander bearbeitet
 const sha = (data) => createHash('sha256').update(data).digest('hex')
 
 // Wie @tauri-apps/plugin-sql: $1, $2, … und rowsAffected
@@ -199,24 +201,24 @@ test('Offline: verschiedene Felder werden zusammengeführt, beim selben Feld zä
   assert.equal(anna.get('row').title, 'B')
 })
 
-test('Freie Seiten: fremde Fassung bleibt, die eigene kommt als Seite daneben, auch bei Listenpunkten', async (t) => {
+test('Sehr große Seiten: fremde Fassung bleibt, die eigene kommt als Seite daneben, auch bei Listenpunkten', async (t) => {
   const { anna, ben, equal } = await setup(t)
-  for (const id of ['page', 'row']) anna.set(id, { body: `${FREE}${id}` })
+  for (const id of ['page', 'row']) anna.set(id, { body: `${BIG}${id}` })
   await equal()
   for (const id of ['page', 'row']) {
-    anna.set(id, { body: `${FREE}${id} von Anna` })
-    ben.set(id, { body: `${FREE}${id} von Ben` })
+    anna.set(id, { body: `${BIG}${id} von Anna` })
+    ben.set(id, { body: `${BIG}${id} von Ben` })
   }
   await anna.sync()
   const { conflicts } = await ben.sync()
   assert.deepEqual(conflicts.map((c) => c.id).sort(), ['page', 'row'])
   await equal()
-  assert.equal(ben.get('page').body, `${FREE}page von Anna`)
+  assert.equal(ben.get('page').body, `${BIG}page von Anna`)
   const copies = anna.all("title LIKE '%Fassung von Ben%'")
-  assert.deepEqual(copies.map((c) => [c.kind, c.parent_id, c.body]).sort(), [['page', NB, `${FREE}row von Ben`], ['page', 'sec', `${FREE}page von Ben`]])
+  assert.deepEqual(copies.map((c) => [c.kind, c.parent_id, c.body]).sort(), [['page', NB, `${BIG}row von Ben`], ['page', 'sec', `${BIG}page von Ben`]])
   // Gleicher Text ist kein Konflikt
-  anna.set('page', { body: `${FREE}gleich` })
-  ben.set('page', { body: `${FREE}gleich` })
+  anna.set('page', { body: `${BIG}gleich` })
+  ben.set('page', { body: `${BIG}gleich` })
   await equal()
   assert.equal(anna.all("title LIKE '%Fassung von%'").length, 2)
 })
@@ -895,7 +897,7 @@ test('Zur freien Seite und zurück: kein Durcheinander, gleichzeitige Änderung 
 
 test('Alter Server oder alte App: der Abgleich ruht mit verständlicher Meldung, es geht nichts verloren', async (t) => {
   const { anna, ben } = await setup(t)
-  for (const [sync, text] of [[undefined, /Team-Server ist zu alt/], [3, /Nexora-Version ist zu alt/]]) {
+  for (const [sync, text] of [[undefined, /Team-Server ist zu alt/], [2, /Team-Server ist zu alt/], [4, /Nexora-Version ist zu alt/]]) {
     const old = createTeamSync({ sql: ben.sql, files: ben.files, texts, api: async () => ({ sync, serverId: 'x', me: { id: 'ben' }, notebooks: [], missing: { [NB]: 'ended' } }) })
     await assert.rejects(old.run(), text)
   }
@@ -946,7 +948,7 @@ test('Zuweisen: kommt auf allen PCs der Person an, auch offline zugewiesen; gese
 // Ein PC mit Codeprüfung: press(Seite, Code) wie ein Klick auf „Ausführen“ im Editor, mit den Codeblöcken, die gerade zu sehen sind.
 // Gibt die Nachfrage zurück; yes bestätigt sie
 const PS = (code) => `\`\`\`powershell\n${code}\n\`\`\``
-const read = (md) => codeIn(codec.parse(md))
+const read = (md) => codeOf(md, codec.parse)
 function runner(c) {
   const check = createCodeCheck({ sql: c.sql, api: c.team.api, timeout: 2000, pause: 1 })
   const press = async (code, { page = 'page', yes = true, shown = c.get(page).body } = {}) => {
@@ -1061,7 +1063,7 @@ for (const [name, evil] of [
     // Eine manipulierte App wartet, bis nur Ben am Text geschrieben hat, und schickt dazu falsches Markdown
     const own = ben.sql.db.prepare("SELECT * FROM team_texts WHERE node_id = 'page'").get()
     const changed = texts.edit(Uint8Array.from(Buffer.from(own.state, 'base64')), `${PS('Get-Date')}\n\nBen`)
-    const post = (c, path, body) => c.team.api('POST', `/api/notebooks/${NB}/${path}`, { sync: 2, ...body })
+    const post = (c, path, body) => c.team.api('POST', `/api/notebooks/${NB}/${path}`, { sync: 3, ...body })
     const live = await post(ben, 'live', { node: 'page', session: 's', seed: own.seed, seq: own.seq, update: Buffer.from(changed).toString('base64') })
     assert.ok(live.seq > own.seq)
     const editors = () => server.db.prepare("SELECT user_id, seed, pos FROM editors WHERE node_id = 'page' ORDER BY user_id").all().map((x) => ({ ...x }))
@@ -1093,4 +1095,80 @@ test('Fremder Code: nach einer älteren Server-Sicherung wird im Zweifel gefragt
   assert.equal(await b.press('Get-Date -Format o'), null) // danach hat nur Ben geändert
   assert.equal((await b.check('row', { lang: 'powershell', code: 'x' })).unknown, true) // auch nie ausgeführte Seiten
   await anna.team.run()
+})
+
+// ---------- Freie Seiten gemeinsam ----------
+
+const stroke = (n) => ({ t: 'pen', c: 'text', w: 2, p: [[n, 0], [n, 10]] })
+const freePage = (boxes, ink = []) => serializeBoxes(boxes.map(([x, y, md]) => ({ x, y, w: 400, md })), ink)
+
+test('Freie Seiten: offline gleichzeitig geändert kommt alles zusammen, ohne Kopie, auch nach Neustart und bei Listenpunkten', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  for (const id of ['page', 'row']) anna.set(id, { body: freePage([[0, 20, 'Links'], [500, 20, 'Rechts']], [stroke(1), stroke(2)]) })
+  await equal()
+  anna.offline = true
+  ben.offline = true
+  for (const id of ['page', 'row']) {
+    anna.set(id, { body: freePage([[0, 20, 'Links von Anna'], [700, 90, 'Rechts']], [stroke(1), stroke(2), stroke(10)]) })
+    ben.set(id, { body: freePage([[0, 20, 'Ben: Links'], [500, 20, 'Rechts'], [0, 600, 'Neu']], [stroke(2)]) })
+  }
+  for (const c of [anna, ben]) {
+    await assert.rejects(c.sync(), /nicht erreichbar/)
+    c.start()
+    c.offline = false
+  }
+  await anna.sync()
+  assert.deepEqual((await ben.sync()).conflicts, [])
+  await equal()
+  for (const id of ['page', 'row']) {
+    const body = ben.get(id).body
+    assert.deepEqual(parseBoxes(body).map((x) => [x.x, x.y, x.md]), [[0, 20, 'Ben: Links von Anna'], [700, 90, 'Rechts'], [0, 600, 'Neu']])
+    assert.deepEqual(parseInk(body).map((x) => x.p[0][0]), [2, 10])
+  }
+  assert.equal(anna.all("title LIKE '%Fassung von%'").length, 0)
+})
+
+test('Freie Seite gegen normale: die Art wechselt immer als Ganzes, gleichzeitige Änderung kommt daneben, in beide Richtungen', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  anna.set('page', { body: freePage([[0, 20, 'eins']]) })
+  await equal()
+  anna.set('page', { body: freePage([[0, 20, 'eins zwei']]) }) // jetzt gibt es einen gemeinsamen Text
+  await equal()
+  anna.set('page', { body: 'wieder normal' })
+  ben.set('page', { body: freePage([[0, 20, 'eins zwei drei']]) })
+  await anna.sync()
+  await equal()
+  assert.equal(ben.get('page').body, 'wieder normal')
+  assert.deepEqual(anna.all("title LIKE '%Fassung von Ben%'").map((n) => n.body), [freePage([[0, 20, 'eins zwei drei']])])
+  // Danach normal weiter, dann wieder frei: jedes Mal gemeinsam und ohne weitere Kopie
+  for (const [both, x, y, want] of [
+    ['wieder normal', 'wieder normal, Anna', 'Ben: wieder normal', 'Ben: wieder normal, Anna'],
+    [freePage([[0, 20, 'frei']]), freePage([[0, 20, 'frei, Anna']]), freePage([[0, 20, 'Ben: frei']]), freePage([[0, 20, 'Ben: frei, Anna']])],
+  ]) {
+    ben.set('page', { body: both })
+    await equal()
+    anna.set('page', { body: x })
+    ben.set('page', { body: y })
+    await equal()
+    assert.equal(anna.get('page').body, want)
+  }
+  assert.equal(anna.all("title LIKE '%Fassung von%'").length, 1)
+})
+
+test('Fremder Code auf freien Seiten: alle Kästen zählen, eigene Änderungen fragen nicht', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  const b = runner(ben)
+  const of = (one, two) => freePage([[0, 20, PS(one)], [0, 300, PS(two)]])
+  anna.set('page', { body: of('Get-Date', 'Get-Service') })
+  await equal()
+  assert.deepEqual((await b.press('Get-Date')).names, ['Anna'])
+  assert.deepEqual([!!b.data().seen, b.data().pool.map((x) => x.code)], [true, ['Get-Service']])
+  // Ben ändert selbst
+  ben.set('page', { body: of('Get-Date -Format o', 'Get-Service') })
+  assert.equal(await b.press('Get-Date -Format o'), null)
+  await equal()
+  anna.set('page', { body: of('Get-Date -Format o; Remove-Item x', 'Get-Service') })
+  await equal()
+  assert.deepEqual((await b.press('Get-Date -Format o; Remove-Item x', { yes: false })).names, ['Anna'])
+  assert.ok(await b.press('Get-Service', { yes: false })) // lag schon da, ist aber nicht geprüft
 })

@@ -9,8 +9,9 @@ const STROKE = 't=(pen|marker|line|arrow|rect|ellipse) c=(text|#[0-9a-f]{6}) w=(
 const INK = new RegExp(`^<!-- ink ${STROKE} -->$`)
 const ONE = new RegExp(`^${STROKE}$`)
 const toStroke = ([, t, c, w, p]) => ({ t, c, w: +w, p: p.split(' ').map((xy) => xy.split(',').map(Number)) })
-const strokeText = (s) => `t=${s.t} c=${s.c} w=${s.w} p=${s.p.map(([x, y, pr]) => `${Math.round(x)},${Math.round(y)}${pr ? `,${Math.round(pr)}` : ''}`).join(' ')}`
-const reading = (a, b) => a.y - b.y || a.x - b.x
+export const strokeText = (s) => `t=${s.t} c=${s.c} w=${s.w} p=${s.p.map(([x, y, pr]) => `${Math.round(x)},${Math.round(y)}${pr ? `,${Math.round(pr)}` : ''}`).join(' ')}`
+// Auch bei gleichem Ort immer dieselbe Reihenfolge, sonst wäre das Markdown nicht auf jedem PC gleich
+const reading = (a, b) => a.y - b.y || a.x - b.x || a.w - b.w || (a.md < b.md ? -1 : a.md > b.md ? 1 : 0)
 
 export const isFree = (body) => (body ?? '').startsWith(CANVAS)
 export const hasInk = (body) => (body ?? '').includes('\n<!-- ink ')
@@ -37,6 +38,10 @@ export function parseInk(body) {
     .map(toStroke)
 }
 
+export const parseStroke = (text) => {
+  const m = ONE.exec((text ?? '').trim())
+  return m ? toStroke(m) : null
+}
 const inkLine = (s) => `<!-- ink ${strokeText(s)} -->`
 
 // Zeichnungs-Block in normalen Seiten: eine unsichtbare Zeile "<!-- nexora:zeichnung h=240 | Strich | Strich -->"
@@ -44,7 +49,7 @@ export const DRAWING = /^<!-- nexora:zeichnung h=(\d+)((?: \| [^|\n]+)*) -->$/
 export function parseDrawing(line) {
   const m = DRAWING.exec(line.trim())
   if (!m) return null
-  return { h: +m[1], ink: m[2].split(' | ').slice(1).map((t) => ONE.exec(t.trim())).filter(Boolean).map(toStroke) }
+  return { h: +m[1], ink: m[2].split(' | ').slice(1).map(parseStroke).filter(Boolean) }
 }
 export const drawingLine = ({ h, ink }) => `<!-- nexora:zeichnung h=${Math.round(h)}${ink.map((s) => ` | ${strokeText(s)}`).join('')} -->`
 

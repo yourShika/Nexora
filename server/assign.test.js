@@ -17,7 +17,7 @@ async function setup(t) {
   for (const who of [anna, ben, ben2, gabi]) await s.call('GET', '/api/me', who)
   await s.call('POST', '/api/notebooks', anna, { id: NB, title: 'Team' })
   const push = async (who, ops) => {
-    const [status, r] = await s.call('POST', `/api/notebooks/${NB}/changes`, who, { sync: 2, device: 'pc', ops })
+    const [status, r] = await s.call('POST', `/api/notebooks/${NB}/changes`, who, { sync: 3, device: 'pc', ops })
     assert.equal(status, 200, JSON.stringify(r))
   }
   const share = (subject, level) => s.call('PUT', `/api/notebooks/${NB}/shares`, anna, { kind: 'user', subject, level })

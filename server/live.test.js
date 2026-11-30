@@ -33,11 +33,11 @@ async function setup(t) {
   await s.call('PUT', '/api/admin/settings/access', chef, { mode: 'entra', inviteDays: 7 })
   for (const who of [anna, ben]) await s.call('GET', '/api/me', who)
   await s.call('POST', '/api/notebooks', anna, { id: NB, title: 'Live' })
-  const push = (who, ops) => s.call('POST', `/api/notebooks/${NB}/changes`, who, { sync: 2, device: 'pc', ops })
+  const push = (who, ops) => s.call('POST', `/api/notebooks/${NB}/changes`, who, { sync: 3, device: 'pc', ops })
   const pull = async (who = anna, since = '0') => (await s.call('GET', `/api/notebooks/${NB}/changes?since=${since}`, who))[1]
   const node = async (id = 'page') => (await pull()).nodes.find((n) => n.id === id)
   const share = (subject, level) => s.call('PUT', `/api/notebooks/${NB}/shares`, anna, { kind: 'user', subject, level })
-  const live = (who, body) => s.call('POST', `/api/notebooks/${NB}/live`, who, { sync: 2, node: 'page', session: 's1', seed: SEED, ...body })
+  const live = (who, body) => s.call('POST', `/api/notebooks/${NB}/live`, who, { sync: 3, node: 'page', session: 's1', seed: SEED, ...body })
   await push(anna, [
     { id: NB, kind: 'notebook', set: { title: 'Live' } },
     { id: 'page', kind: 'page', set: { title: 'Seite', parent_id: NB }, body: 'Hallo' },
@@ -53,7 +53,7 @@ test('Alte Apps dürfen nicht mehr schreiben, lesen aber weiter', async (t) => {
     assert.deepEqual([status, e.code], [426, 'update_required'])
   }
   assert.equal((await s.pull()).nodes.length, 2)
-  assert.equal((await s.call('GET', '/api/notebooks', anna))[1].sync, 2)
+  assert.equal((await s.call('GET', '/api/notebooks', anna))[1].sync, 3)
 })
 
 test('Zwei schreiben gleichzeitig: beides bleibt, auch doppelt und in falscher Reihenfolge gesendet', async (t) => {
@@ -111,7 +111,18 @@ test('Falscher Ausgangsstand, kaputte Daten, freie Seite und Ersetzen', async (t
   assert.equal((await s.push(anna, [{ id: 'page', body: free, base: saved.bodyRev }]))[1].results[0].conflict, undefined)
   const n = await s.node()
   assert.deepEqual([n.body, n.text], [free, undefined])
+  // Wer noch den alten Text offen hat, kommt damit nicht in die neue Seite; mit deren Stand beginnt ein neuer gemeinsamer Text
+  assert.equal((await s.live(anna, { base: s.base, update: all(a) }))[1].code, 'text_replaced')
+  const b = start('frei')
+  assert.equal((await s.live(anna, { base: n.bodyRev, seed: 'c'.repeat(32), update: all(b), sv: sv(b) }))[1].seq, 1)
   assert.equal((await s.live(anna, { base: n.bodyRev, update: all(a) }))[1].code, 'text_replaced')
+  // Innerhalb der freien Seite geht einfaches Ersetzen nicht, zurück zur normalen Seite schon, sobald alles gespeichert ist
+  assert.equal((await s.push(anna, [{ id: 'page', body: `${free}x`, base: n.bodyRev }]))[1].results[0].conflict, true)
+  assert.equal((await s.push(anna, [{ id: 'page', body: 'normal', base: n.bodyRev }]))[1].results[0].conflict, true)
+  const kept = (await s.push(anna, [{ id: 'page', body: `${free}y`, base: n.bodyRev, text: { seed: 'c'.repeat(32), seq: 1, update: '', sv: sv(b) } }]))[1].results[0]
+  assert.equal((await s.push(anna, [{ id: 'page', body: 'normal', base: kept.bodyRev }]))[1].results[0].conflict, undefined)
+  const back = await s.node()
+  assert.deepEqual([back.body, back.text], ['normal', undefined])
 })
 
 test('Rechte und Schreibmarken: Lesende bekommen alles, bleiben aber unsichtbar und können nichts ändern', async (t) => {

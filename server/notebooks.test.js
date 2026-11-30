@@ -20,7 +20,7 @@ async function setup(t, cfg) {
   await s.call('PUT', '/api/admin/settings/access', chef, { mode: 'entra', inviteDays: 7 })
   for (const who of [anna, ben, it]) await s.call('GET', '/api/me', who)
   assert.equal((await s.call('POST', '/api/notebooks', anna, { id: NB, title: 'Runbooks' }))[0], 200)
-  const push = async (who, body, id = NB) => s.call('POST', `/api/notebooks/${id}/changes`, who, { sync: 2, device: 'pc', ...body })
+  const push = async (who, body, id = NB) => s.call('POST', `/api/notebooks/${id}/changes`, who, { sync: 3, device: 'pc', ...body })
   const pull = async (who, since = '0', id = NB) => (await s.call('GET', `/api/notebooks/${id}/changes?since=${since}`, who))[1]
   const share = (subject, level, kind = 'user', who = anna) => s.call('PUT', `/api/notebooks/${NB}/shares`, who, { kind, subject, level })
   const [status, first] = await push(anna, { ops: [
@@ -43,7 +43,7 @@ test('Rechte: ohne Freigabe kein Zugriff, auch nicht für Server-Admins; Stufen 
   ]
   for (const [method, path] of routes) {
     assert.equal((await s.call(method, path))[0], 401, `${method} ${path}`)
-    for (const who of [ben, chef]) assert.equal((await s.call(method, path, who, { sync: 2, user: 'ben' }))[0], 403, `${method} ${path}`)
+    for (const who of [ben, chef]) assert.equal((await s.call(method, path, who, { sync: 3, user: 'ben' }))[0], 403, `${method} ${path}`)
   }
   assert.equal((await s.call('GET', '/api/notebooks', ben))[1].notebooks.length, 0)
 
@@ -134,7 +134,7 @@ test('Felder: gleichzeitige Änderungen bleiben, null entfernt, Ungültiges änd
   assert.equal((await s.push(anna, { ops: Array(501).fill({ id: 'r1', set: {} }) }))[0], 400)
   assert.equal((await s.pull(anna)).cursor, before)
   // "__proto__" als Schlüssel bleibt ein gewöhnlicher Wert
-  const raw = await fetch(`${s.base}/api/notebooks/${NB}/changes`, { method: 'POST', headers: { authorization: `Bearer ${anna}`, 'content-type': 'application/json' }, body: '{"sync":2,"ops":[{"id":"r1","set":{"props":{"__proto__":{"admin":true}}}}]}' })
+  const raw = await fetch(`${s.base}/api/notebooks/${NB}/changes`, { method: 'POST', headers: { authorization: `Bearer ${anna}`, 'content-type': 'application/json' }, body: '{"sync":3,"ops":[{"id":"r1","set":{"props":{"__proto__":{"admin":true}}}}]}' })
   assert.equal(raw.status, 200)
   assert.equal({}.admin, undefined)
 })

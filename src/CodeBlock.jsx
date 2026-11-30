@@ -3,7 +3,7 @@ import { NodeViewContent, NodeViewWrapper } from '@tiptap/react'
 import { ChartBar, Check, Code, Copy, FlowArrow, SlidersHorizontal, NotePencil, Play, ShieldCheck, Stop, Table, TextAlignLeft, X } from '@phosphor-icons/react'
 import * as db from './db.js'
 import CodeReview from './CodeReview.jsx'
-import { codeIn } from './codecheck.js'
+import { codeIn, codeOf } from './codecheck.js'
 import { textCodec } from './codec.js'
 import { useApp } from './ctx.js'
 import { RUNNABLE, fill, parseTable, placeholders, runCode } from './runner.js'
@@ -79,11 +79,13 @@ export function CodeBlockView({ node, updateAttributes, editor, getPos }) {
   // auch wenn inzwischen jemand anderes den Block ändert. Lässt sich nicht prüfen, läuft nichts
   async function start(admin) {
     const block = { lang, code: node.textContent }
-    const blocks = codeIn(editor.getJSON())
-    const page = editor.view.dom.closest('[data-page-id]')?.dataset.pageId
+    const article = editor.view.dom.closest('[data-page-id]')
+    const page = article?.dataset.pageId
+    // Eine freie Seite hat je Kasten einen Editor
+    const blocks = [...(article?.querySelectorAll('.tiptap') ?? [])].flatMap((el) => (el.editor ? codeIn(el.editor.getJSON()) : []))
     const next = () => {
       setReview(null)
-      codeCheck.confirm(page, block, blocks, (md) => codeIn(textCodec.parse(md))).catch(() => {})
+      codeCheck.confirm(page, block, blocks, (md) => codeOf(md, textCodec.parse)).catch(() => {})
       prepare(block, admin)
     }
     setAsk(null)

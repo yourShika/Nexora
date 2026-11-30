@@ -11,7 +11,7 @@ import { doubt, UNSURE } from './codecheck.js'
 import { isFree, searchText } from './free.js'
 import { canShare, fromB64, textStore, toB64 } from './teamtext.js'
 
-export const SYNC = 2 // muss zum Server passen (server/notebooks.js)
+export const SYNC = 3 // muss zum Server passen (server/notebooks.js)
 
 const PLAIN = ['parent_id', 'title', 'icon', 'color', 'cover', 'locked', 'template', 'sort', 'deleted_at']
 // Ort, Reihenfolge und Papierkorb des Notizbuchs selbst bestimmt jede Person bei sich
@@ -290,7 +290,7 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
     const mine = own?.seed === r.text.seed ? own : null
     const outside = mine ? local.body !== mine.body : !known || local.body !== known.body
     const keep = local.body.trim() && local.body !== r.body ? local.body : null
-    if (isFree(local.body)) return { ...take, copy: keep }
+    if (isFree(local.body) !== isFree(r.body)) return { ...take, copy: keep }
     if (mine && mine.seq >= r.text.seq) {
       // Dieser Text ist hier schon bekannt oder sogar neuer; Eigenes überträgt gleich pushAll
       if (outside || mine.dirty || mine.seq > r.text.seq || !r.text.current || local.body === r.body) return {}
@@ -440,9 +440,11 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
     const { row, base, op } = item
     if (op.body === undefined || row.id === nb.id) return true
     let own = await store.get(nb.id, row.id)
-    if (!canShare(row.kind, own ? row.body.slice(0, 100) : row.body)) return true
+    // Frei geworden oder wieder normal: wird ersetzt, danach beginnt der gemeinsame Text neu
+    const free = isFree(row.body)
+    if (own ? isFree(own.body) !== free : !canShare(row.kind, row.body)) return true
     if (!own) {
-      if (!base || base.gone || !base.body_rev || !canShare(row.kind, base.body)) return true // neu: erst einmal einfacher Text
+      if (!base || base.gone || !base.body_rev || !canShare(row.kind, base.body) || isFree(base.body) !== free) return true // neu: erst einmal einfacher Text
       let start
       try {
         start = await texts.seed(base.body)
@@ -742,7 +744,7 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
     const report = { touched: new Set(), conflicts: [], added: [], removed: [], reverted: [], problems: [], skipped: 0, sent: 0, activity: false, files: false, again: false, rebuilt: false, changed: false, me: null, assigned: [] }
     const mine = await notebooks()
     const st = await api('POST', '/api/notebooks/status', { known: mine.map((n) => n.id) })
-    if (st.sync !== SYNC) throw new Error((st.sync ?? 1) < SYNC ? 'Der Team-Server ist zu alt. Bitte aktualisiere ihn auf mindestens 0.58.0.' : 'Diese Nexora-Version ist zu alt für den Team-Server. Bitte aktualisiere Nexora auf diesem PC.')
+    if (st.sync !== SYNC) throw new Error((st.sync ?? 1) < SYNC ? 'Der Team-Server ist zu alt. Bitte aktualisiere ihn auf mindestens 0.62.0.' : 'Diese Nexora-Version ist zu alt für den Team-Server. Bitte aktualisiere Nexora auf diesem PC.')
     report.me = st.me
     report.assigned = st.assigned ?? [] // fehlt vor Server 0.59.0
     const remote = new Map(st.notebooks.map((n) => [n.id, n]))
