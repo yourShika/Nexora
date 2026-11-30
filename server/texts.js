@@ -55,8 +55,17 @@ export function addUpdate(db, me, id, node, seed, update) {
   const writers = addName(old?.writers, me)
   db.prepare(`INSERT INTO texts (notebook_id, node_id, seed, seq, body_seq, sent_seq, state, writers) VALUES (?, ?, ?, 1, 0, 0, ?, ?)
     ON CONFLICT (notebook_id, node_id) DO UPDATE SET seq = seq + 1, state = excluded.state, writers = excluded.writers`).run(id, node, seed, state, writers)
-  return [getText(db, id, node), true]
+  const t = getText(db, id, node)
+  wrote(db, me, id, node, seed, t.seq)
+  return [t, true]
 }
+
+// Bei jedem angenommenen Beitrag, nie anhand des mitgeschickten Markdowns: das kann der Server nicht prüfen
+export const wrote = (db, me, id, node, seed, pos) =>
+  db.prepare('INSERT OR REPLACE INTO editors (notebook_id, node_id, user_id, name, at, seed, pos) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(id, node, me.id, me.name, new Date().toISOString(), seed, pos)
+export const otherEditors = (db, me, id, node) =>
+  db.prepare('SELECT user_id AS id, name, at, seed, pos FROM editors WHERE notebook_id = ? AND node_id = ? AND user_id <> ? ORDER BY at DESC, user_id').all(id, node, me.id)
 
 const addName = (list, me) => {
   const names = JSON.parse(list ?? '[]')

@@ -12,7 +12,7 @@ import { receive, sendFile } from './files.js'
 import { invitationMail, sendMail } from './mail.js'
 import {
   adminNotebooks, checkPath, createNotebook, endNotebook, fileInfo, getShares, holdPage, live, members, people, pull, push, putFile, seen, setOwner, setShare, status,
-  version, versions, watchStatus,
+  version, versions, watchStatus, writers,
 } from './notebooks.js'
 import { EMAIL, publicSmtp, read, save, smtpForSending } from './settings.js'
 import { staticFiles } from './static.js'
@@ -165,6 +165,7 @@ export function createServer(cfg) {
     ['POST', `/api/notebooks/${ID}/changes`, user, ({ me, id, body }) => push(db, me, id, body), { max: MAX_PUSH }],
     ['POST', `/api/notebooks/${ID}/editing`, user, ({ me, id, body }) => holdPage(db, me, id, body)],
     ['POST', `/api/notebooks/${ID}/live`, user, ({ me, id, body, ...open }) => live(db, me, id, body, open), { max: MAX_PUSH }],
+    ['GET', `/api/notebooks/${ID}/writers`, user, ({ me, id, query }) => writers(db, me, id, query.get('node'))],
     ['GET', `/api/notebooks/${ID}/versions`, user, ({ me, id, query }) => versions(db, me, id, query.get('node'))],
     ['GET', `/api/notebooks/${ID}/version`, user, ({ me, id, query }) => version(db, me, id, query.get('id'))],
     ['PUT', `/api/notebooks/${ID}/files`, user, upload, { raw: true }],

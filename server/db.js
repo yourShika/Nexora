@@ -68,6 +68,25 @@ const MIGRATIONS = [
      PRIMARY KEY (notebook_id, node_id, user_id)
    );
    CREATE INDEX assignments_user ON assignments (user_id, seen_at);`,
+  // Wer zuletzt an welcher Seite geschrieben hat, für die Nachfrage vor fremdem Code. Ein Eintrag je Konto mit seinem
+  // letzten Beitrag: im gemeinsamen Text seed und dessen seq, sonst seed '' und die Nummer (rev) des Eintrags.
+  // Vor dieser Version gab es nur Namen. Ein Konto wird daraus nur, wenn der Name eindeutig ist; ohne Namen zählt es als unbekannt
+  `CREATE TABLE editors (
+     notebook_id TEXT NOT NULL, node_id TEXT NOT NULL, user_id TEXT NOT NULL, name TEXT NOT NULL, at TEXT NOT NULL,
+     seed TEXT NOT NULL, pos INTEGER NOT NULL, PRIMARY KEY (notebook_id, node_id, user_id)
+   );
+   WITH names (notebook_id, node_id, name) AS (
+     SELECT n.notebook_id, n.id, a.value FROM nodes n, json_each(n.authors) a
+     UNION SELECT t.notebook_id, t.node_id, a.value FROM texts t, json_each(t.writers) a
+     UNION SELECT v.notebook_id, v.node_id, a.value FROM versions v, json_each(v.authors) a
+     UNION SELECT notebook_id, id, '' FROM nodes WHERE body <> '' AND authors = '[]'
+   )
+   INSERT OR IGNORE INTO editors
+     SELECT x.notebook_id, x.node_id,
+       CASE WHEN (SELECT COUNT(*) FROM users WHERE name = x.name) = 1 THEN (SELECT id FROM users WHERE name = x.name) ELSE 'alt:' || x.name END,
+       x.name, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), COALESCE(t.seed, ''), COALESCE(t.seq, n.body_rev)
+     FROM names x JOIN nodes n ON n.notebook_id = x.notebook_id AND n.id = x.node_id
+     LEFT JOIN texts t ON t.notebook_id = x.notebook_id AND t.node_id = x.node_id;`,
 ]
 
 // Ortszeit für Dateinamen: JJJJMMTT-HHMMSS

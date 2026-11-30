@@ -5,7 +5,7 @@ import { assignedIds, markSeen, openAssigned, trackAssigned } from './assign.js'
 import { audit, getSetting, setSetting, tx } from './db.js'
 import { HttpError } from './errors.js'
 import { poke, until } from './live.js'
-import { addUpdate, b64, bytes, checkSeed, cleanVersions, dropText, getText, keepVersion, listVersions, missing, oneVersion } from './texts.js'
+import { addUpdate, b64, bytes, checkSeed, cleanVersions, dropText, getText, keepVersion, listVersions, missing, oneVersion, otherEditors, wrote } from './texts.js'
 
 // Stand des Abgleichs. Ältere Apps kennen gemeinsame Texte nicht und würden sie überschreiben
 export const SYNC = 2
@@ -112,7 +112,7 @@ export function createNotebook(db, me, { id, title }) {
       throw new HttpError(409, 'Dieses Notizbuch wird schon von jemand anderem geteilt.', { code: 'exists' })
     }
     // Beendet und vom selben Inhaber neu geteilt: frisch anfangen, ohne alte Freigaben. rev zählt weiter,
-    // damit ein alter Stand auf einem anderen PC nicht zufällig passt
+    // damit ein alter Stand auf einem anderen PC nicht zufällig passt. editors bleibt: fremder Code gilt auch danach als fremd
     if (old && old.owner_id !== me.id) throw new HttpError(409, 'Dieses Notizbuch hat schon jemand anderes geteilt.', { code: 'exists' })
     if (old) {
       for (const t of ['shares', 'nodes', 'activity', 'files', 'revisions', 'texts', 'versions', 'assignments']) db.prepare(`DELETE FROM ${t} WHERE notebook_id = ?`).run(id)
@@ -420,7 +420,7 @@ function applyOp(db, me, nb, op, device) {
     else {
       if (old) n.authors = keepVersion(db, nb.id, n, [me.name])
       else n.authors = JSON.stringify([me.name])
-      Object.assign(n, { body: op.body, body_base: base, body_device: device, newBody: true })
+      Object.assign(n, { body: op.body, body_base: base, body_device: device, newBody: true, plain: true })
       if (known) (dropText(db, nb.id, op.id), poke(roomKey(nb.id, op.id)))
     }
   }
@@ -428,6 +428,14 @@ function applyOp(db, me, nb, op, device) {
   db.prepare(`INSERT OR REPLACE INTO nodes (notebook_id, id, rev, gone, kind, parent_id, title, icon, color, cover, locked, template, props, config, sort, deleted_at, created_at, body, body_rev, body_base, body_device, updated_by, authors)
     VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .run(nb.id, n.id, rev, n.kind, n.parent_id, n.title, n.icon, n.color, n.cover, n.locked, n.template, n.props, n.config, n.sort, n.deleted_at, n.created_at, n.body, n.newBody || !old ? rev : n.body_rev, n.body_base, n.body_device, me.id, n.authors)
+  if (n.plain) wrote(db, me, nb.id, n.id, '', rev)
+  if (!old) {
+    // Aus einem anderen Team-Notizbuch hierher gezogen: wer dort geschrieben hat, hat auch diesen Text geschrieben
+    for (const e of db.prepare('SELECT * FROM editors WHERE node_id = ? AND notebook_id <> ? AND user_id <> ?').all(n.id, nb.id, me.id)) {
+      const from = row(db, e.notebook_id)
+      if (from && levelOf(db, me, from)) wrote(db, { id: e.user_id, name: e.name }, nb.id, n.id, '', rev)
+    }
+  }
   if (n.kind === 'row') {
     trackAssigned(db, me, nb.id, n.id, old && !old.gone ? assignedIds(old.props) : new Set(), assignedIds(n.props), (who) => {
       const u = db.prepare("SELECT id, groups FROM users WHERE id = ? AND status = 'active'").get(who)
@@ -620,6 +628,9 @@ export function live(db, who, id, body, { res, check }) {
     },
   })
 }
+
+// Wer außer mir an der Seite geschrieben hat, für alle mit Zugriff
+export const writers = (db, me, id, node) => (need(db, me, id), { writers: otherEditors(db, me, id, node ?? '') })
 
 // Frühere Fassungen einer Seite, für alle mit Zugriff
 export const versions = (db, me, id, node) => (need(db, me, id), { versions: listVersions(db, id, node ?? '') })
