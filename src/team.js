@@ -42,7 +42,7 @@ export const PROBLEMS = {
 export function teamText(book, offline) {
   if (book.problem) return PROBLEMS[book.problem] ?? book.problem
   const waiting = book.pending ? ` ${book.pending} ${book.pending === 1 ? 'Änderung wartet' : 'Änderungen warten'}.` : ''
-  if (offline) return `Keine Verbindung zum Team-Server: ${offline}.${waiting}`
+  if (offline) return `${offline.replace(/\.$/, '')}.${waiting}`
   if (!book.synced_at) return 'Wird zum ersten Mal abgeglichen.'
   return `Abgeglichen ${new Date(book.synced_at).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}.${waiting}`
 }

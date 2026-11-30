@@ -310,7 +310,7 @@ async fn call(app: &AppHandle, team: &Team, method: reqwest::Method, path: &str,
     if let Some((kind, data)) = body {
         req = req.header("content-type", kind).body(data);
     }
-    let res = req.send().await.map_err(|e| offline(format!("Server nicht erreichbar: {e}")))?;
+    let res = req.send().await.map_err(|e| offline(if e.is_timeout() { "Der Team-Server antwortet nicht" } else { "Der Team-Server ist nicht erreichbar" }))?;
     if res.status().is_success() {
         return Ok(res);
     }

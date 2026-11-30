@@ -126,7 +126,8 @@ export default function Select({ value, onChange, children, disabled, className 
               </li>
             ))}
           </ul>,
-          document.body,
+          // Ein modales <dialog> (Weboberfläche) liegt über allem außerhalb, dort gehört die Liste hinein
+          button.current.closest('dialog') ?? document.body,
         )}
     </>
   )

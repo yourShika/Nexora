@@ -2,6 +2,18 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.57.0',
+    date: '2026-11-30',
+    title: 'Team-Notizbücher',
+    items: [
+      '**Notizbücher teilen:** Rechtsklick auf ein Notizbuch, „Teilen …“. Du vergibst die Rechte Lesen, Bearbeiten oder Verwalten an Personen und Entra-Gruppen, in der App oder im Browser. Dafür brauchst du die Anmeldung unter Einstellungen, Team-Server, und der Server muss Version 0.57.0 haben.',
+      '**Läuft von selbst:** Seiten, Listen, Kommentare, Bilder und Anhänge werden alle paar Sekunden abgeglichen. Ohne Verbindung arbeitest du weiter, danach wird alles übertragen. Ein Zeichen am Notizbuch zeigt den Stand.',
+      '**Nichts wird überschrieben:** Felder werden einzeln zusammengeführt. Ändern zwei denselben Text, bleibt die zuerst übertragene Fassung, und die andere kommt als eigene Seite daneben. Schreibt gerade jemand, steht der Name oben auf der Seite.',
+      '**Kommentare mit Namen:** In geteilten Notizbüchern steht bei Kommentaren und Änderungen der anderen, von wem sie sind.',
+      'Wird dir ein Notizbuch entzogen, verschwindet die Kopie auf deinem PC. Was du noch nicht übertragen hast, bleibt in einem privaten Notizbuch. Ältere Sicherungen auf deinem PC können den Inhalt noch enthalten.',
+    ],
+  },
+  {
     version: '0.56.0',
     date: '2026-11-30',
     title: 'Team-Server mit Weboberfläche',

@@ -518,7 +518,7 @@ export default function App() {
     await db.setSetting(HOTKEYS.find((h) => h.id === id).setting, accel).catch(fail)
     return true
   }
-  const fail = (e) => setError(`Speichern fehlgeschlagen: ${e}`)
+  const fail = (e) => setError(`Speichern fehlgeschlagen: ${e?.message ?? e}`)
   const [comments, setComments] = useState(() => new Map())
   const [commentLook, setCommentLook] = useState(COMMENT_DEFAULTS)
   const refreshComments = useCallback(() => db.commentSummary().then(setComments).catch(() => {}), [])

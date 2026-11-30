@@ -125,6 +125,14 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 - **0.54.0 (LOP-065):** Reiter in eigene Fenster. Tabs.jsx: `canWindow` erlaubt alles außer `settings` und `jobs`, `onDoubleClick` öffnet das Fenster. App.jsx: Fenster `seite-<Ansicht>` zeigen die Ansicht (Titel aus `VIEWS`, Pin in der Titelleiste für alles außer Seiten und Punkte), `restoreWindows` lässt Ansichten gelten. Nur das Hauptfenster liest Outlook: es sendet `termine` an alle, ein neues Fenster fragt mit `termine-bitte` nach; `bereich` folgt dem Hauptfenster. Dazu `show(…, newTab)` in tabs.js: ausdrücklich neuer Reiter (Menü, Mittelklick) auch bei schon offener Seite.
 - **0.55.0 (LOP-066):** Als Word/PDF speichern im Seitenmenü. Beide nutzen die Druckansicht aus Print.jsx (`mode` print/pdf/word, `target` aus dem Speichern-Dialog; Unterseiten-Frage `PrintAsk` je Modus). PDF: Rust `print_pdf` druckt über WebView2 `PrintToPdf` (webview2-com, A4, 16 mm Rand) ohne Dialog. Word: docx.js (npm `docx`, erst beim Export geladen) übersetzt das DOM der Druckansicht in Absätze, Listen (Nummerierung je Liste neu), Aufgaben, Tabellen, Code, Zitate und Bilder (bilder/ über `read_image`, SVG als PNG); Rust `save_docx` schreibt nur `.docx`. Dazu docx.test.js. Freie Seiten kommen als Text und Bilder in Lesereihenfolge.
 - **0.56.0 (Stufe 5, Schritt 2; Online 001, 002, 006, 005 für Benutzer):** Team-Server mit Weboberfläche und fertigem Image. Server aufgeteilt in `db.js` (nummerierte Migrationen, vorher Sicherung), `settings.js` (Standardwerte, Prüfung), `crypt.js`, `mail.js`, `backup.js`, `access.js` (Konten, Rollen, Einladungen), `static.js` (Oberfläche mit strenger CSP) und `app.js` (API). Oberfläche in `server/web` (MSAL mit ganzer Umleitung, ohne iframes), Farben in `src/tokens.css` gemeinsam mit der App, `Select.jsx` wiederverwendet. `server` ist ein npm-Workspace mit einer Lockdatei. Workflow `server-image.yml` testet, baut und startet das Image bei Änderungen am Server und lädt es nur bei einem Release hoch. 16 Server-Tests mit eigenen Schlüsseln und SMTP-Testempfänger (`testing.js`)
+- **0.57.0 (Stufe 5, Schritt 3 mit dem bisherigen Schritt 5; Online 003, 007 und 005 für Notizbücher):** Team-Notizbücher.
+  - Server: `notebooks.js` (Rechte, Freigaben, Abgleich mit fortlaufender Nummer und zufälliger Kennung je Änderung), `files.js` (Dateien nach SHA-256, in der Sicherung enthalten).
+  - App: `teamsync.js` vergleicht jeden Eintrag mit dem zuletzt abgeglichenen Stand (Migration 012) statt sich in die vielen Schreibwege einzuhängen. Dadurch ist jede Änderung erfasst, auch offline und über MCP. Feste Regeln stehen am Anfang der Datei. `team.js` verbindet Datenbank, Server und Dateien, `team.rs` hält den Token und lässt nur die Pfade für Team-Notizbücher zu.
+  - Rechte: Der Server prüft jeden Aufruf. Beim Recht „Lesen“ verhindert `db.js` das Schreiben in derselben SQL-Anweisung. Anderes (z. B. MCP) setzt der Abgleich zurück, Eigenes kommt in ein privates Notizbuch.
+  - Oberfläche: `Shares.jsx` ist die gemeinsame Ansicht der Rechte für App (`Share.jsx`) und Browser (`web/Notebooks.jsx`).
+  - Tests: `teamsync.test.js` mit mehreren PCs (echte SQLite-Datenbanken aus den Migrationen) gegen den echten Server, dazu Zufallsläufe mit drei PCs.
+  - Grenzen: Regeln wie „fällig“ laufen auf jedem PC. Nicht mehr benutzte Dateien bleiben auf dem Server. Links auf Seiten außerhalb des Notizbuchs gehen nur beim Absender. Frühere Fassungen einer Seite bleiben auf dem jeweiligen PC.
+  - Dazu behoben: In der Weboberfläche lagen Auswahllisten hinter dem Dialog (z. B. die Rolle beim Einladen).
 - Offen in Stufe 4: OneNote zurückschreiben (nach Test des Lesens durch den Nutzer); Outlook-Termine in der Zeitleiste; bei Umstieg auf das neue Outlook auf Graph wechseln
 
 ## Stufe 5 – Team (Plan, abgestimmt am 2026-10-29, erweitert am 2026-11-30)
@@ -142,6 +150,9 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 - **Konten (2026-11-30):** nur Entra (auch Entra-Gäste), keine lokalen Passwörter
 - **Image (2026-11-30):** öffentlich unter `ghcr.io/yourshika/nexora-server`
 - **Reihenfolge (2026-11-30):** Verwaltung, dann Team-Notizbücher, dann gemeinsam schreiben
+- **Teilen (2026-11-30):** jedes aktive Mitglied darf eigene Notizbücher teilen. Server-Admins sehen Name, Inhaber und Rechte und können den Inhaber wechseln, Inhalte nur mit eigenem Recht
+- **Zugriff entzogen (2026-11-30):** die lokale Kopie verschwindet beim nächsten Kontakt, nicht Übertragenes bleibt als privates Notizbuch
+- **OneNote und Obsidian (2026-11-30):** vor dem Teilen erst die Verbindung lösen; Notizbücher aus dem Bereich Privat lassen sich nicht teilen
 
 ### Aufbau
 
@@ -155,9 +166,9 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 
 1. ✓ (0.18.0) **Server und Anmeldung:** Server-Grundgerüst mit Gesundheitsseite, Entra-Prüfung, Dockerfile und `compose.yaml`, Anleitung für Arcane; in Nexora „Mit Team-Server verbinden“ (Anmelden, angemeldet als …, Abmelden)
 2. ✓ (0.56.0) **Image und Verwaltung** (Online 001, 002, 006, dazu 005 für Benutzer): fertiges Image, Web-Anmeldung, Benutzer und Rollen, Einladungen per Mail, Zugang, Sicherung, Protokoll
-3. **Team-Notizbücher** (Online 003, 007, dazu 005 für Notizbücher): neues Team-Notizbuch anlegen oder vorhandenes teilen, Rechte vergeben (im Browser und in der App über dieselbe API); Baum und LOP-Punkte abgleichen, live und offline mit Warteschlange. Seitentext bis Schritt 4 nacheinander („wird bearbeitet von X“), Bilder und Anhänge nur lesbar, wenn Schritt 5 steht
+3. ✓ (0.57.0) **Team-Notizbücher** (Online 003, 007, dazu 005 für Notizbücher): vorhandenes Notizbuch teilen, Rechte vergeben (im Browser und in der App über dieselbe API); Baum, LOP-Punkte, Kommentare, Bilder und Anhänge abgleichen, auch nach Offline-Arbeit. Seitentext bis Schritt 4 nacheinander („wird bearbeitet von X“)
 4. **Gemeinsam schreiben** (Online 004): normale Seiten gleichzeitig (Yjs, Cursor mit Namen und Farben), offline zusammenführen, Versionsverlauf mit Namen; freie Seiten „wird bearbeitet von X“
-5. **Bilder und Anhänge** in Team-Notizbüchern über den Server, lokal zwischengespeichert
+5. ✓ (0.57.0, mit Schritt 3) **Bilder und Anhänge** in Team-Notizbüchern über den Server, lokal zwischengespeichert
 6. **Zuweisen:** Kollegen aus Entra im Personenfeld, zugewiesene Punkte in Heute und Eingang des Kollegen, Windows-Meldung, Verlauf mit Namen
 7. **Runbooks im Team:** Nachfrage mit Unterschied bei fremd geändertem Code
 8. Später: freie Seiten und Zeichnungen gleichzeitig; weitere Abteilungen

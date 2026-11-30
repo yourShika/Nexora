@@ -1,6 +1,6 @@
 # Nexora-Server
 
-Gemeinsamer Server für das Team. Stand 0.56.0: Anmeldung mit Microsoft, Weboberfläche zum Verwalten von Benutzern, Rollen und Einladungen, Mailversand, Sicherung und Protokoll. Team-Notizbücher und Freigaben folgen im nächsten Schritt. Private Notizen bleiben immer auf dem eigenen PC.
+Gemeinsamer Server für das Team. Stand 0.57.0: Anmeldung mit Microsoft, Team-Notizbücher mit Rechten, Bildern und Anhängen, Weboberfläche für Benutzer, Rollen, Einladungen und Rechte, Mailversand, Sicherung und Protokoll. Private Notizen bleiben immer auf dem eigenen PC.
 
 Ein Container ohne eigene Datenbank daneben. Alle Daten liegen im Volume `/data`.
 
@@ -14,7 +14,7 @@ Im Entra Admin Center unter **App-Registrierungen → Neue Registrierung**:
    - **Single-Page-Webanwendung** mit der Adresse des Servers für die Weboberfläche, **mit Schrägstrich am Ende**: `https://nexora.firma.local/`. Nicht „Web“ wählen, sonst scheitert die Anmeldung. Die Häkchen für implizite Genehmigung bleiben aus.
 3. **Eine API verfügbar machen:** Anwendungs-ID-URI festlegen (Vorschlag `api://<Client-ID>` übernehmen), dann **Bereich hinzufügen**: Name `access_as_user`, Zustimmung durch **Administratoren und Benutzer**, Anzeigename z. B. „Nexora verwenden“.
 4. **API-Berechtigungen → Berechtigung hinzufügen → Meine APIs → Nexora → Delegiert → `access_as_user`**, danach **Administratorzustimmung erteilen**.
-5. **Tokenkonfiguration → Gruppenanspruch hinzufügen:** Sicherheitsgruppen, für das **Zugriffstoken** z. B. `sAMAccountName` (bei aus dem AD synchronisierten Gruppen). Wird mit den Team-Notizbüchern für Rechte nach Gruppen gebraucht.
+5. **Tokenkonfiguration → Gruppenanspruch hinzufügen:** Sicherheitsgruppen, für das **Zugriffstoken** z. B. `sAMAccountName` (bei aus dem AD synchronisierten Gruppen). Damit lassen sich Notizbücher für Gruppen freigeben. Ist jemand in mehr als 200 Gruppen, schreibt Entra keine Gruppen mehr in den Token. Dann **Der Anwendung zugewiesene Gruppen** wählen.
 6. Empfohlen: **Unternehmensanwendungen → Nexora → Eigenschaften → Zuweisung erforderlich: Ja**, dann unter **Benutzer und Gruppen** nur die zuweisen, die Nexora nutzen sollen. Eine Einladung in Nexora ersetzt diese Zuweisung nicht. Gäste müssen vorher als Gast in Entra angelegt sein.
 
 Aus der **Übersicht** der App-Registrierung braucht der Server die **Anwendungs-ID (Client-ID)** und die **Verzeichnis-ID (Mandant)**, dazu unter **Benutzer** die **Objekt-ID** des ersten Administrators. Einen geheimen Clientschlüssel gibt es nicht.
@@ -22,7 +22,7 @@ Aus der **Übersicht** der App-Registrierung braucht der Server die **Anwendungs
 ## 2. Name, Proxy und Firewall
 
 - DNS-Eintrag für den Server, z. B. `nexora.firma.local`, auf den Docker-Host.
-- Proxy-Host im Reverse Proxy (z. B. Nginx Proxy Manager) auf `http://<Docker-Host>:8092` mit HTTPS-Zertifikat. Die Browser müssen dem Zertifikat vertrauen. **WebSocket-Unterstützung einschalten** (für das gemeinsame Bearbeiten in einem späteren Schritt).
+- Proxy-Host im Reverse Proxy (z. B. Nginx Proxy Manager) auf `http://<Docker-Host>:8092` mit HTTPS-Zertifikat. Die Browser müssen dem Zertifikat vertrauen. **WebSocket-Unterstützung einschalten** (für das gemeinsame Bearbeiten in einem späteren Schritt). Der Proxy muss Uploads bis 200 MB zulassen (bei reinem Nginx `client_max_body_size 200m;`), sonst kommen große Anhänge nicht an.
 - Der Docker-Host lädt das Image von `ghcr.io` und `pkg-containers.githubusercontent.com`.
 - Der Container und die Browser brauchen `login.microsoftonline.com`.
 - Prüft eine Firewall HTTPS mit eigenem Zertifikat oder hat der Mailserver ein internes, muss der Container dieser Zertifizierungsstelle vertrauen: PEM-Datei einbinden (`- ./firmen-ca.pem:/certs/firmen-ca.pem:ro` unter `volumes`) und in der `.env` `NODE_EXTRA_CA_CERTS=/certs/firmen-ca.pem` setzen.
@@ -56,20 +56,39 @@ Alles Weitere stellst du in der Weboberfläche ein. Es gilt sofort und übersteh
 - **Einstellungen → Zugang:** nur Eingeladene (Standard) oder alle, die sich bei der Entra-App anmelden dürfen.
 - **Einstellungen → E-Mail:** SMTP mit STARTTLS, TLS oder ohne Verschlüsselung. Ohne Verschlüsselung nimmt Nexora keine Anmeldedaten an. Änderst du Server, Port, Verschlüsselung oder Benutzername, musst du das Passwort neu eingeben.
 - **Einstellungen → Sicherung:** Uhrzeit, Anzahl, an oder aus, „Jetzt sichern“ (Standard: 02:00 Uhr, 14 Stück).
-- **Protokoll:** wer wann was geändert hat, ohne Passwörter und Links.
+- **Notizbücher:** alle sehen ihre eigenen und die mit ihnen geteilten Notizbücher. Wer ein Notizbuch verwalten darf, vergibt die Rechte für Personen und für eigene Entra-Gruppen. Administratoren sehen zusätzlich Name, Inhaber und Rechte aller Team-Notizbücher und können den Inhaber wechseln. Inhalte sehen sie nur mit eigenem Recht.
+- **Protokoll:** wer wann was geändert hat, ohne Passwörter, Links und Inhalte.
+
+### Rechte an Notizbüchern
+
+Es gilt das höchste Recht aus der eigenen Freigabe und den Entra-Gruppen. Der Server prüft es bei jedem Aufruf.
+
+| Recht | Darf |
+|---|---|
+| Lesen | alles im Notizbuch sehen |
+| Bearbeiten | dazu Inhalte, Kommentare und Dateien ändern und eigene Kommentare löschen |
+| Verwalten | dazu Rechte vergeben und fremde Kommentare löschen |
+| Inhaber | dazu das Notizbuch übertragen und das Teilen beenden (in der Desktop-App) |
+
+Verliert jemand den Zugriff, entfernt die Desktop-App ihre Kopie beim nächsten Kontakt. Eigene Änderungen, die noch nicht übertragen sind, bleiben dort als privates Notizbuch. Ältere lokale Sicherungen können den Inhalt noch enthalten. Bei Fehlern, einem anderen Server oder einem anderen Konto ruht der Abgleich nur, die App löscht dann nichts.
 
 ### Sicherung zurückspielen
 
-Die Sicherungen liegen im Volume unter `/data/backups`. Kopiere sie regelmäßig auf ein anderes System und bewahre `NEXORA_SECRET_KEY` getrennt davon auf.
+Die Sicherungen liegen im Volume unter `/data/backups`: je Stand eine Datenbank, dazu unter `/data/backups/files` alle Bilder und Anhänge der Team-Notizbücher. Diese Dateien ändern sich nie und gelten für alle Stände. Im Volume sind sie, wenn möglich, nur Verweise (Hardlinks) und brauchen dort keinen zusätzlichen Platz. Vor einem Ausfall des Volumes schützt erst die Kopie auf ein anderes System. Kopiere sie regelmäßig auf ein anderes System und bewahre `NEXORA_SECRET_KEY` getrennt davon auf.
 
 1. Container stoppen.
 2. Im Volume `nexora-server.db`, `nexora-server.db-wal` und `nexora-server.db-shm` in einen anderen Ordner verschieben.
 3. Die gewünschte Sicherung als `nexora-server.db` zurückkopieren. Die Datei muss dem Benutzer mit der ID 1000 gehören.
-4. Container starten und `/health` prüfen.
+4. Fehlt der Ordner `/data/files` oder ein Teil davon, den Inhalt von `/data/backups/files` nach `/data/files` kopieren (auch für Benutzer-ID 1000). Vorhandene Dateien bleiben stehen.
+5. Container starten und `/health` prüfen.
+
+Die Desktop-Apps merken, dass der Server auf einem älteren Stand ist, und führen beides zusammen. Was nur auf den PCs liegt, wird wieder übertragen. Weichen zwei Texte voneinander ab, kommt einer als eigene Seite daneben. Seit der Sicherung Gelöschtes oder geänderte Rechte bitte danach prüfen.
 
 ## 5. In der Desktop-App verbinden
 
 **Einstellungen → Team-Server:** Adresse eintragen (`https://nexora.firma.local`), **Anmelden**. Der Browser öffnet die Microsoft-Anmeldung; danach zeigt Nexora „Angemeldet als …“. Die Anmeldung bleibt gespeichert, verschlüsselt mit Windows (DPAPI, nur für den eigenen Benutzer).
+
+Team-Notizbücher brauchen in der App und auf dem Server mindestens Version 0.57.0. Zuerst den Server aktualisieren, dann die Apps. Zum Teilen: Rechtsklick auf das Notizbuch, **Teilen …**. Notizbücher aus dem Bereich Privat und solche mit einer Verbindung zu OneNote oder Obsidian lassen sich nicht teilen. Verschiebe sie zuerst in den Bereich Arbeit oder löse die Verbindung.
 
 ## Image
 
@@ -85,4 +104,4 @@ npm test --workspace=nexora-server
 npm run build:web
 ```
 
-Server lokal starten (Port 8080, mit der gebauten Weboberfläche): in `server/` mit `NEXORA_TENANT_ID=… NEXORA_CLIENT_ID=… DATA_DIR=./data npm start`. Aufbau: `access.js` Konten, Rollen und Einladungen; `settings.js` Einstellungen mit Standardwerten; `mail.js`, `backup.js`, `crypt.js`, `db.js`; `app.js` die API; `web/` die Oberfläche mit den Farben aus `src/tokens.css`.
+Server lokal starten (Port 8080, mit der gebauten Weboberfläche): in `server/` mit `NEXORA_TENANT_ID=… NEXORA_CLIENT_ID=… DATA_DIR=./data npm start`. Aufbau: `access.js` Konten, Rollen und Einladungen; `notebooks.js` Team-Notizbücher mit Rechten und Abgleich; `files.js` Bilder und Anhänge; `settings.js` Einstellungen mit Standardwerten; `mail.js`, `backup.js`, `crypt.js`, `db.js`; `app.js` die API; `web/` die Oberfläche mit den Farben aus `src/tokens.css`, der Auswahlliste `src/Select.jsx` und den Rechten `src/Shares.jsx` aus der Desktop-App. Das Gegenstück in der App ist `src/teamsync.js`; `src/teamsync.test.js` prüft beide zusammen.
