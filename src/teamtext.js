@@ -161,7 +161,7 @@ export function createTexts(codec) {
   const state = (doc) => Y.encodeStateAsUpdate(doc)
 
   return {
-    open, read, write, state,
+    open, read, write, state, readText, writeText,
     async seed(md) {
       const doc = new Y.Doc()
       doc.clientID = START

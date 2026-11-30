@@ -35,12 +35,18 @@ function mark(doc, id) {
 
 // ---------- Kästen ----------
 
-// Alle nicht gelöschten Kästen, auch leere: { id, x, y, w, one? }
-export function listBoxes(doc) {
+// Leer ist ein Kasten auch mit leeren Absätzen. Der genaue Blick lohnt nur bei kurzem Text
+export const isBlank = (doc, id) => {
+  const text = boxText(doc, id)
+  return !text.length || (text.length < 4 && !text.toString().replace(/<paragraph><\/paragraph>/g, ''))
+}
+
+// Alle nicht gelöschten Kästen, auch leere: { id, x, y, w, one? }. open: diese auch, wenn sie gelöscht sind
+export function listBoxes(doc, open) {
   const out = []
   for (const [id, m] of doc.getMap('boxes')) {
     const gone = m.get('gone')
-    if (gone && gone.m === mark(doc, id)) continue
+    if (gone && !open?.has(id) && gone.m === mark(doc, id)) continue
     const [x, y] = m.get('p') ?? [0, 20]
     const one = m.get('one')
     out.push({ id, x, y, w: m.get('w') ?? 440, ...(one && { one }) })

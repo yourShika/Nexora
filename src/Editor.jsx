@@ -229,10 +229,11 @@ Object.assign(textCodec, {
 export const jsonToHtml = (nodes) => generateHTML({ type: 'doc', content: nodes }, extensions)
 
 // Gemeinsamer Text: Yjs liefert Inhalt und Rückgängig (nur eigene Schritte), dazu die Schreibmarken der anderen
-const liveExtensions = ({ doc, awareness }) => [
+// text: nur dieser Teil des Dokuments (ein Kasten einer freien Seite)
+const liveExtensions = ({ doc, awareness, text }) => [
   Grundlage.configure({ ...GRUND, undoRedo: false }),
   ...extensions.slice(1),
-  Collaboration.configure({ document: doc }),
+  Collaboration.configure(text ? { fragment: text } : { document: doc }),
   CollaborationCaret.configure({ provider: { awareness }, user: { name: '', color: '#0f766e' } }),
 ]
 

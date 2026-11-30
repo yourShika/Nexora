@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from 'react'
 import { NodeViewWrapper, ReactNodeViewRenderer } from '@tiptap/react'
-import { changeStrokes, DrawingNode, strokesOf } from './drawingnode.js'
+import { changeStrokes, DrawingNode, mergeStrokes, strokesOf, withIds } from './drawingnode.js'
 import { InkOverlay, InkToolbar, TOOLS, useInk, useStrokes } from './Ink.jsx'
 
 // Zeichnungs-Block in normalen Seiten, der Knoten selbst steht in drawingnode.js
@@ -19,8 +19,13 @@ function DrawingView({ node, updateAttributes, editor, getPos }) {
     return [Math.round(e.clientX - r.left), Math.round(e.clientY - r.top)]
   }
   // Rückgängig übernimmt der Editor (Strg+Z), darum kein eigener Verlauf
-  const ink = useMemo(() => strokesOf(node), [node])
-  const setInk = (next) => editor.view.dispatch(changeStrokes(editor.state.tr, getPos(), editor.state.doc.nodeAt(getPos()), next))
+  const ink = useMemo(() => withIds(strokesOf(node)), [node])
+  function setInk(next, base) {
+    const pos = getPos()
+    const now = editor.state.doc.nodeAt(pos) // andere können währenddessen gezeichnet haben
+    if (now?.type.name === 'drawing') editor.view.dispatch(changeStrokes(editor.state.tr, pos, now, mergeStrokes(strokesOf(now), base, next)))
+    return withIds(next)
+  }
   const k = useInk({ ink, setInk, local, editable, container: root, initialTool: 'pen' })
   const strokes = useStrokes(k.shown)
   const h = height ?? node.attrs.h

@@ -45,22 +45,23 @@ function follow(onMove, onUp) {
 }
 
 /**
- * ink, setInk(next): Striche der Fläche. local(e): Punkt in Flächen-Koordinaten, scale(): Zoom.
- * boxes (nur freie Seite): { get(), set(next, store), rects() } für Lasso über Textkästen.
- * ownUndo: eigenes Strg+Z (freie Seite); der Block nutzt den Verlauf des Editors.
+ * ink: Striche der Fläche, jeder mit fester Kennung (id). Andere können jederzeit etwas ändern, darum zählen nur Kennungen,
+ * nie Positionen. setInk(next, base): next ist aus base entstanden, gibt next mit den Kennungen danach zurück.
+ * local(e): Punkt in Flächen-Koordinaten, scale(): Zoom.
+ * boxes (nur freie Seite): Kästen fürs Lasso, siehe FreeCanvas, dazu rects().
+ * history: { begin(), undo() } für eigenes Strg+Z (freie Seite); der Block nutzt den Verlauf des Editors.
  */
-export function useInk({ ink, setInk, local, scale = () => 1, editable, boxes, ownUndo, initialTool = 'write', container }) {
+export function useInk({ ink, setInk, local, scale = () => 1, editable, boxes, history, initialTool = 'write', container }) {
   const me = useRef({}).current
   const [tool, setToolState] = useState(initialTool)
   const [colors, setColors] = useState({ pen: 'text', marker: '#f5c518' })
   const [sizes, setSizes] = useState({ pen: 1, marker: 1 })
   const [draft, setDraft] = useState(null)
   const [lasso, setLasso] = useState(null)
-  const [sel, setSel] = useState(null) // { strokes: [Index], boxes: [id] }
+  const [sel, setSel] = useState(null) // { strokes: Set(id), boxes: [id] }
   const [preview, setPreview] = useState(null) // Striche während des Verschiebens
   const inkRef = useRef(ink)
   inkRef.current = ink
-  const undo = useRef([])
   const drawing = editable && tool !== 'write'
   const kind = tool === 'marker' ? 'marker' : 'pen'
   const shown = preview ?? ink
@@ -69,15 +70,22 @@ export function useInk({ ink, setInk, local, scale = () => 1, editable, boxes, o
     setSel(null)
     setToolState(t)
   }
-  const snapshot = () => ownUndo && undo.current.push({ ink: inkRef.current, boxes: boxes?.get() })
-  function commit(next) {
-    snapshot()
-    inkRef.current = next
-    setInk(next)
+  // Speichern; die Auswahl folgt den Kennungen, die es danach gibt
+  function apply(next, base) {
+    const out = setInk(next, base)
+    inkRef.current = out
+    setSel((s) => s && { ...s, strokes: new Set(out.filter((_, i) => s.strokes.has(next[i].id)).map((x) => x.id)) })
+    return out
+  }
+  function commit(next, base) {
+    history?.begin()
+    apply(next, base)
   }
 
   const selRects = () => (sel && boxes ? boxes.rects().filter((r) => sel.boxes.includes(r.id)) : [])
-  const frame = sel ? bounds(sel.strokes.map((i) => shown[i]).filter(Boolean), selRects()) : null
+  const selected = sel ? shown.filter((s) => sel.strokes.has(s.id)) : []
+  const rects = selRects()
+  const frame = selected.length || rects.length ? bounds(selected, rects) : null
 
   // Auswahl verschieben (mode 'move') oder um die linke obere Ecke vergrößern ('scale')
   function dragSelection(start, mode) {
@@ -90,7 +98,7 @@ export function useInk({ ink, setInk, local, scale = () => 1, editable, boxes, o
       const dx = pt[0] - start[0]
       const dy = pt[1] - start[1]
       const k = Math.max(0.1, (width + dx) / width)
-      const strokes = base.map((s, i) => (!sel.strokes.includes(i) ? s : mode === 'move' ? moveStroke(s, dx, dy) : scaleStroke(s, x0, y0, k)))
+      const strokes = base.map((s) => (!sel.strokes.has(s.id) ? s : mode === 'move' ? moveStroke(s, dx, dy) : scaleStroke(s, x0, y0, k)))
       const nextBoxes = baseBoxes?.map((b) =>
         !sel.boxes.includes(b.id) ? b : mode === 'move' ? { ...b, x: Math.max(0, b.x + dx), y: Math.max(0, b.y + dy) } : { ...b, x: x0 + (b.x - x0) * k, y: y0 + (b.y - y0) * k, w: Math.max(120, b.w * k) },
       )
@@ -98,16 +106,16 @@ export function useInk({ ink, setInk, local, scale = () => 1, editable, boxes, o
     }
     follow(
       (ev) => {
+        if (!moved) history?.begin()
         moved = transform(local(ev))
         setPreview(moved.strokes)
-        if (moved.nextBoxes) boxes.set(moved.nextBoxes, false)
+        if (moved.nextBoxes) boxes.preview(moved.nextBoxes)
       },
       () => {
         setPreview(null)
         if (!moved) return
-        if (ownUndo) undo.current.push({ ink: base, boxes: baseBoxes })
-        inkRef.current = moved.strokes
-        setInk(moved.strokes)
+        if (moved.nextBoxes) boxes.commit(moved.nextBoxes, baseBoxes)
+        apply(moved.strokes, base)
       },
     )
   }
@@ -132,38 +140,36 @@ export function useInk({ ink, setInk, local, scale = () => 1, editable, boxes, o
         () => {
           setLasso(null)
           if (poly.length < 3) return
-          const strokes = lassoPick(inkRef.current, poly)
+          const strokes = new Set(lassoPick(inkRef.current, poly).map((i) => inkRef.current[i].id))
           const ids = boxes ? boxes.rects().filter((b) => inside([b.x + b.w / 2, b.y + b.h / 2], poly)).map((b) => b.id) : []
-          setSel(strokes.length || ids.length ? { strokes, boxes: ids } : null)
+          setSel(strokes.size || ids.length ? { strokes, boxes: ids } : null)
         },
       )
       return
     }
     if (tool === 'eraser') {
       const before = inkRef.current
+      let left = before // getrennt von inkRef, das jedes Neuzeichnen wieder auf den gespeicherten Stand setzt
       const er = 6 / scale()
       let last = start
       // Zwischenpunkte, damit schnelle Bewegungen keine Striche überspringen
       const erase = (pt) => {
         const steps = Math.max(1, Math.ceil(Math.hypot(pt[0] - last[0], pt[1] - last[1]) / er))
-        let rest = inkRef.current
+        let rest = left
         for (let i = 1; i <= steps; i++) {
           const x = last[0] + ((pt[0] - last[0]) * i) / steps
           const y = last[1] + ((pt[1] - last[1]) * i) / steps
           rest = rest.filter((s) => !hits(s, x, y, er))
         }
         last = pt
-        if (rest.length !== inkRef.current.length) (inkRef.current = rest), setPreview(rest)
+        if (rest.length !== left.length) setPreview((left = rest))
       }
       erase(start)
       follow(
         (ev) => erase(local(ev)),
         () => {
           setPreview(null)
-          if (inkRef.current === before) return
-          const rest = inkRef.current
-          inkRef.current = before
-          commit(rest)
+          if (left !== before) commit(left, before)
         },
       )
       return
@@ -183,19 +189,20 @@ export function useInk({ ink, setInk, local, scale = () => 1, editable, boxes, o
       () => {
         setDraft(null)
         // Form ohne Ausdehnung (nur geklickt) nicht speichern
-        if (FREEHAND.has(tool) || stroke.p.length > 1) commit([...inkRef.current, stroke])
+        if (FREEHAND.has(tool) || stroke.p.length > 1) commit([...inkRef.current, stroke], inkRef.current)
       },
     )
   }
 
   // Auswahl ändern: Striche über fn, Kästen über fnBox; null aus fn/fnBox entfernt
   function editSelection(fn, fnBox = (b) => b) {
-    const keep = (s, i) => (sel.strokes.includes(i) ? fn(s) : s)
-    snapshot()
-    if (boxes && sel.boxes.length) boxes.set(boxes.get().map((b) => (sel.boxes.includes(b.id) ? fnBox(b) : b)).filter(Boolean), false)
-    const next = inkRef.current.map(keep).filter(Boolean)
-    inkRef.current = next
-    setInk(next)
+    const base = inkRef.current
+    history?.begin()
+    if (boxes && sel.boxes.length) {
+      const list = boxes.get()
+      boxes.commit(list.map((b) => (sel.boxes.includes(b.id) ? fnBox(b) : b)).filter(Boolean), list)
+    }
+    apply(base.map((s) => (sel.strokes.has(s.id) ? fn(s) : s)).filter(Boolean), base)
   }
   const removeSelection = () => (editSelection(() => null, () => null), setSel(null))
   const recolor = (c) => editSelection((s) => ({ ...s, c }))
@@ -203,18 +210,15 @@ export function useInk({ ink, setInk, local, scale = () => 1, editable, boxes, o
 
   // Neue Striche/Kästen anhängen und gleich auswählen
   function add(strokes, newBoxes = []) {
-    snapshot()
-    const start = inkRef.current.length
-    const next = [...inkRef.current, ...strokes]
-    const added = newBoxes.map((b) => ({ ...b, id: crypto.randomUUID() }))
-    if (boxes && added.length) boxes.set([...boxes.get(), ...added], false)
-    inkRef.current = next
-    setInk(next)
-    setSel({ strokes: strokes.map((_, i) => start + i), boxes: boxes ? added.map((b) => b.id) : [] })
+    const base = inkRef.current
+    history?.begin()
+    const ids = boxes && newBoxes.length ? boxes.insert(newBoxes) : []
+    const out = apply([...base, ...strokes.map(({ id, ...s }) => s)], base)
+    setSel({ strokes: new Set(out.slice(base.length).map((s) => s.id)), boxes: ids })
   }
   const picked = () => ({
-    strokes: sel.strokes.map((i) => inkRef.current[i]).filter(Boolean),
-    boxes: boxes ? boxes.get().filter((b) => sel.boxes.includes(b.id)).map(({ id, ...b }) => b) : [],
+    strokes: inkRef.current.filter((s) => sel.strokes.has(s.id)),
+    boxes: boxes ? boxes.copy(sel.boxes) : [],
   })
   // Aus derselben Zeichnung etwas versetzt; aus einer anderen oben links, sonst läge es womöglich außerhalb des Blocks
   function shifted({ strokes, boxes: bs, from }) {
@@ -261,13 +265,10 @@ export function useInk({ ink, setInk, local, scale = () => 1, editable, boxes, o
         take()
         return add(...shifted(clip))
       }
-      if (ownUndo && ctrl && k === 'z' && undo.current.length) {
+      if (history && ctrl && k === 'z') {
         take()
-        const last = undo.current.pop()
         setSel(null)
-        if (boxes && last.boxes) boxes.set(last.boxes, false)
-        inkRef.current = last.ink
-        setInk(last.ink)
+        history.undo()
       }
     }
     // Klick außerhalb: andere Fläche oder Text, Auswahl fällt weg

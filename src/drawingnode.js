@@ -83,3 +83,40 @@ export function changeStrokes(tr, pos, node, next) {
   if (kept.length !== old.length) tr.setNodeAttribute(pos, 'ink', kept)
   return tr
 }
+
+// Kennung aus dem Strich selbst: im Block hat ein Strich keine eigene. Gleiche Striche werden durchgezählt
+export function withIds(strokes) {
+  const seen = new Map()
+  return strokes.map((s) => {
+    const text = strokeText(s)
+    const n = seen.get(text) ?? 0
+    seen.set(text, n + 1)
+    return { ...s, id: `${text}#${n}` }
+  })
+}
+
+// next ist aus base entstanden, current ist der Stand von jetzt: nur die eigenen Änderungen übernehmen.
+// Was andere inzwischen gezeichnet haben, bleibt, was sie gelöscht haben, bleibt gelöscht
+export function mergeStrokes(current, base, next) {
+  const before = new Map(base.map((s) => [s.id, strokeText(s)]))
+  const changes = new Map() // alter Strich → was daraus wird, null = entfernt
+  const change = (text, s) => changes.set(text, [...(changes.get(text) ?? []), s])
+  const used = new Set()
+  const added = []
+  for (const s of next) {
+    const old = used.has(s.id) ? undefined : before.get(s.id)
+    if (old === undefined) {
+      added.push(s)
+      continue
+    }
+    used.add(s.id)
+    if (old !== strokeText(s)) change(old, s)
+  }
+  for (const [id, text] of before) if (!used.has(id)) change(text, null)
+  return [...current.flatMap((s) => {
+    const todo = changes.get(strokeText(s))
+    if (!todo?.length) return [s]
+    const to = todo.shift()
+    return to ? [to] : []
+  }), ...added]
+}

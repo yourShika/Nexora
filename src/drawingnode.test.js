@@ -4,7 +4,7 @@ import { EditorState } from '@tiptap/pm/state'
 import { Node } from '@tiptap/pm/model'
 import * as Y from 'yjs'
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap'
-import { changeStrokes, strokesOf } from './drawingnode.js'
+import { changeStrokes, mergeStrokes, strokesOf, withIds } from './drawingnode.js'
 import { drawingLine, strokeText } from './free.js'
 import { codec, texts } from './testing.js'
 
@@ -82,4 +82,20 @@ test('Im Editor wird nur geändert, was anders ist, auch bei Altbestand und gro�
   // Ein neuer Strich in einer sehr großen Zeichnung ist genau eine Änderung
   const many = Array.from({ length: 3000 }, (_, i) => stroke(i))
   assert.equal(run([], many, [...many, stroke(5000)]).steps, 1)
+})
+
+test('Während man zieht oder radiert, ändern andere etwas: nur die eigene Änderung kommt dazu', () => {
+  const S = Array.from({ length: 6 }, (_, i) => stroke(i))
+  const base = withIds([S[0], S[1], S[2], S[2]])
+  assert.equal(new Set(base.map((s) => s.id)).size, 4)
+  const merge = (current, next) => mergeStrokes(current, base, next).map(strokeText)
+  const red = stroke(1, '#ff0000')
+  // Andere haben S3 gezeichnet und S0 gelöscht
+  const now = [S[1], S[2], S[2], S[3]]
+  assert.deepEqual(merge(now, [...base, S[4]]), [S[1], S[2], S[2], S[3], S[4]].map(strokeText))
+  assert.deepEqual(merge(now, [base[0], { ...base[1], c: '#ff0000' }, base[2], base[3]]), [red, S[2], S[2], S[3]].map(strokeText))
+  assert.deepEqual(merge(now, base.slice(0, 3)), [S[1], S[2], S[3]].map(strokeText)) // einer von zwei gleichen
+  assert.deepEqual(merge(now, [{ ...base[0], w: 9 }, ...base.slice(1)]), now.map(strokeText)) // gelöscht bleibt gelöscht
+  assert.deepEqual(merge(now, []), [strokeText(S[3])])
+  assert.deepEqual(merge(now, [...base, base[1]]), [...now, S[1]].map(strokeText)) // verdoppelt
 })

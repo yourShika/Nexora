@@ -9,7 +9,7 @@ import { Cover, IconRow } from './PageHead.jsx'
 import History from './History.jsx'
 import * as db from './db.js'
 import Editor from './Editor.jsx'
-import FreeCanvas from './FreeCanvas.jsx'
+import FreeCanvas, { LiveFreeCanvas } from './FreeCanvas.jsx'
 import { hasInk, isFree, toFlow, toFree } from './free.js'
 import { IconButton } from './Sidebar.jsx'
 import { PropsPanel } from './Props.jsx'
@@ -166,12 +166,12 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
     try {
       await saveAll()
       await db.snapshot(node.id)
-      if (live && !isFree(next)) {
+      if (live && isFree(next) === live.free) {
         await live.replace(next)
         return true
       }
       if (live) {
-        // Zur freien Seite: erst alles übertragen, dann ersetzen
+        // Wird frei oder wieder normal: erst alles übertragen, dann ersetzen
         await live.close()
         await app.team.sync()
       }
@@ -185,7 +185,7 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
       setStatus('error')
     }
   }
-  const free = isFree(body)
+  const free = live ? live.free : isFree(body)
   // Lesemodus je Seite: freie Seite (z. B. aus OneNote) als fließender Text, nur zum Lesen; gespeichert bleibt die Anordnung
   const reading = free && node.config?.view === 'fluss'
   const toggleReading = () => (setMenu(null), flush(), onSave(node.id, { config: { ...node.config, view: reading ? null : 'fluss' } }))
@@ -339,7 +339,7 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
         )}
         {loadError ? (
           <p className="text-danger">Die Seite konnte nicht geladen werden.</p>
-        ) : body === null || (live === undefined && !free) ? (
+        ) : body === null || live === undefined ? (
           <div aria-hidden className="space-y-3">
             <div className="h-4 w-3/4 rounded bg-hover" />
             <div className="h-4 w-1/2 rounded bg-hover" />
@@ -355,6 +355,8 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
           </>
         ) : livePage.live ? (
           <LiveTranscript lines={livePage.lines} loading={livePage.loading} />
+        ) : free && live ? (
+          <LiveFreeCanvas key={liveId} live={live} editable={!readOnly} onType={() => ((wroteRef.current = true), setStatus('saving'))} />
         ) : free ? (
           <FreeCanvas key={reload} body={body} editable={!fixed} onChange={(md) => (setLatest(md), queue({ body: md }))} />
         ) : (

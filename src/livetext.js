@@ -252,6 +252,8 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
   return {
     doc,
     free, // freie Seite, siehe teamfree.js
+    read: texts.readText,
+    fill: texts.writeText,
     awareness,
     // Bei jeder Eingabe der Person aufrufen (Tastatur, Einfügen, Ziehen)
     typed() {

@@ -4,7 +4,10 @@ import assert from 'node:assert/strict'
 import { readdirSync, readFileSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
 import { person, startServer } from '../server/testing.js'
+import * as Y from 'yjs'
+import { parseBoxes, parseInk, serializeBoxes } from './free.js'
 import { colorOf, openLive } from './livetext.js'
+import { addBox, boxText, changeBoxes, changeInk, hideBox, listBoxes, listInk } from './teamfree.js'
 import { createTeamSync } from './teamsync.js'
 import { textStore } from './teamtext.js'
 import { texts } from './testing.js'
@@ -282,4 +285,74 @@ test('Was sich nicht verlustfrei gemeinsam bearbeiten lässt, bleibt beim einfac
   assert.deepEqual((await plain.run()).problems, [])
   await ben.sync()
   assert.equal(ben.body(), 'Einfach geändert')
+})
+
+test('Freie Seite offen auf zwei PCs: Kästen, Text und Striche kommen sofort an, Löschen gegen Schreiben verliert nichts', async (t) => {
+  const { anna, ben, settle } = await setup(t)
+  const stroke = (n) => ({ t: 'pen', c: 'text', w: 2, p: [[n, 0], [n, 10]] })
+  anna.set(serializeBoxes([{ x: 0, y: 20, w: 400, md: 'Links' }, { x: 500, y: 20, w: 400, md: 'Rechts' }], [stroke(1)]))
+  for (let i = 0; i < 3; i++) (await anna.sync(), await ben.sync())
+  const [a, b] = [await anna.open(), await ben.open()]
+  assert.ok(a.free && b.free)
+  await wait(300)
+  assert.equal(anna.requests.filter((r) => r.body?.update).length, 0) // nur geöffnet: nichts gesendet
+  const write = (l, id, text) => {
+    l.typed()
+    const p = new Y.XmlElement('paragraph')
+    p.insert(0, [new Y.XmlText(text)])
+    boxText(l.doc, id).push([p])
+  }
+  const id = (l, text) => listBoxes(l.doc).find((x) => boxText(l.doc, x.id).toString().includes(text)).id
+  const began = Date.now()
+  write(a, id(a, 'Links'), 'von Anna')
+  write(b, id(b, 'Links'), 'von Ben')
+  b.typed()
+  changeInk(b.doc, listInk(b.doc), [...listInk(b.doc), stroke(2)])
+  const boxes = listBoxes(a.doc)
+  changeBoxes(a.doc, boxes, boxes.map((x) => (x.x === 500 ? { ...x, x: 700 } : x)))
+  // Ein neuer, noch leerer Kasten ist für andere unsichtbar, sein Text nicht
+  a.typed()
+  const fresh = addBox(a.doc, { x: 0, y: 900, w: 300 })
+  await until(() => a.text() === b.text() && b.text().includes('von Anna') && parseInk(a.text()).length === 2 && b.text().includes('x=700'), 'gleicher Stand')
+  assert.ok(Date.now() - began < 3000, `dauerte ${Date.now() - began} ms`)
+  assert.equal(parseBoxes(b.text()).length, 2)
+  write(a, fresh, 'Neuer Kasten')
+  await until(() => b.text().includes('Neuer Kasten'))
+
+  // Ohne Verbindung: Anna löscht den Kasten, in dem Ben gerade schreibt
+  anna.offline = true
+  ben.offline = true
+  a.typed()
+  hideBox(a.doc, id(a, 'Rechts'))
+  write(b, id(b, 'Rechts'), 'Nachtrag')
+  assert.ok(!a.text().includes('Rechts'))
+  await Promise.all([a.flush(), b.flush()])
+  anna.offline = false
+  ben.offline = false
+  await until(() => a.text() === b.text() && a.text().includes('Rechts') && a.text().includes('Nachtrag'), 'Kasten wieder da')
+  const body = await settle(anna, ben)
+  assert.deepEqual(parseBoxes(body).map((x) => x.x), [0, 700, 0])
+})
+
+test('Wird die Seite frei oder wieder normal, endet die offene Verbindung und beginnt danach neu', async (t) => {
+  const { anna, ben, settle } = await setup(t)
+  const b = await ben.open()
+  b.type((md) => `${md} Ben`)
+  await b.flush()
+  await settle(anna, ben)
+  for (const [body, free] of [[serializeBoxes([{ x: 0, y: 20, w: 400, md: 'frei' }]), true], ['wieder normal', false]]) {
+    const before = ben.ends.length
+    if (before) await ben.open()
+    anna.set(body)
+    await settle(anna, ben)
+    await until(() => ben.ends.length > before, 'Ende')
+    assert.ok(['replaced', 'free', 'reload'].includes(ben.ends.at(-1)), ben.ends.at(-1))
+    const again = await ben.open()
+    assert.equal(again.free, free)
+    again.type((md) => md.replace(free ? 'frei' : 'normal', 'neu'))
+    await again.flush()
+    await settle(anna, ben)
+    assert.ok(anna.body().includes('neu'))
+    await again.close()
+  }
 })

@@ -1,37 +1,204 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import * as Y from 'yjs'
 import { MagnifyingGlassMinus, MagnifyingGlassPlus, Trash } from '@phosphor-icons/react'
 import Editor from './Editor.jsx'
 import { parseBoxes, parseInk, serializeBoxes } from './free.js'
 import { inkExtent } from './ink.js'
-import { InkOverlay, InkToolbar, Stroke, useInk } from './Ink.jsx'
+import { InkOverlay, InkToolbar, useInk, useStrokes } from './Ink.jsx'
+import { addBox, boxText, changeBoxes, changeInk, cleanBoxes, hideBox, isBlank, listBoxes, listInk } from './teamfree.js'
 
 const TOP = 20 // Platz für die Ziehleiste über dem obersten Kasten
 const NEW_WIDTH = 440 // Codeblock-Leiste passt ohne Umbruch
 const clampZoom = (z) => Math.min(2, Math.max(0.5, z))
+const newId = () => crypto.randomUUID()
 
 // Freie Seite wie OneNote: Klick auf leere Fläche legt einen Kasten an, jeder Kasten ist ein vollwertiger Editor.
-// Alle Kästen liegen in derselben Grid-Zelle, so wächst die Fläche von selbst nach rechts und unten mit.
-// Darüber liegt die Zeichenebene; im Modus "Schreiben" klickt man durch sie hindurch.
+// body: eigene Seite, gespeichert wird immer das ganze Markdown über onChange
 export default function FreeCanvas({ body, editable, onChange }) {
-  const [boxes, setBoxes] = useState(() => parseBoxes(body).map((b) => ({ ...b, id: crypto.randomUUID() })))
-  const [ink, setInkState] = useState(() => parseInk(body))
-  const [focus, setFocus] = useState(null)
-  const [zoom, setZoom] = useState(1)
+  return <Canvas page={useOwnPage(body, onChange)} editable={editable} />
+}
+
+// Dieselbe Seite als gemeinsamer Text (livetext.js, teamfree.js). onType bei jeder eigenen Änderung
+export function LiveFreeCanvas({ live, editable, onType }) {
+  return <Canvas page={useLivePage(live, onType)} editable={editable} />
+}
+
+/* Beide liefern dasselbe:
+   boxes, ink: was zu sehen ist; get(): aktuelle Kästen
+   preview(next): während des Ziehens zeigen; commit(next, base): speichern, was sich seit base geändert hat
+   create(box): leerer Kasten; insert(boxes): Kästen mit Text (md); copy(ids): Kästen mit Text; remove(id)
+   enter(id), leave(id): ein Kasten wird bearbeitet oder verlassen
+   setInk(next, base): Striche speichern, gibt next mit Kennungen zurück
+   history: { begin(), undo() }, begin() vor jeder Aktion auf der Fläche; editor(box): Angaben für den Editor im Kasten */
+
+function useOwnPage(body, onChange) {
+  const [boxes, setBoxes] = useState(() => parseBoxes(body).map((b) => ({ ...b, id: newId() })))
+  const [ink, setInkState] = useState(() => parseInk(body).map((s) => ({ ...s, id: newId() })))
   const latest = useRef(boxes)
   const inkRef = useRef(ink)
-  const zoomRef = useRef(1)
-  const pendingScroll = useRef(null)
-  const canvas = useRef(null)
-  const root = useRef(null)
-
+  const past = useRef([])
   const save = () => onChange(serializeBoxes(latest.current, inkRef.current))
-  function commit(next, store = true) {
+  function put(next, store) {
     latest.current = next
     setBoxes(next)
     if (store) save()
   }
-  const patch = (id, fields, store) => commit(latest.current.map((b) => (b.id === id ? { ...b, ...fields } : b)), store)
-  const remove = (id) => commit(latest.current.filter((b) => b.id !== id))
+  function putInk(next) {
+    const used = new Set()
+    inkRef.current = next.map((s) => {
+      const id = s.id && !used.has(s.id) ? s.id : newId()
+      used.add(id)
+      return id === s.id ? s : { ...s, id }
+    })
+    setInkState(inkRef.current)
+    save()
+    return inkRef.current
+  }
+  return {
+    boxes,
+    ink,
+    get: () => latest.current,
+    preview: (next) => put(next, false),
+    commit: (next) => put(next, true),
+    create(box) {
+      const id = newId()
+      put([...latest.current, { ...box, id, md: '' }], false)
+      return id
+    },
+    insert(list) {
+      const added = list.map((b) => ({ ...b, id: newId() }))
+      put([...latest.current, ...added], true)
+      return added.map((b) => b.id)
+    },
+    copy: (ids) => latest.current.filter((b) => ids.includes(b.id)).map(({ id, ...b }) => b),
+    remove: (id) => put(latest.current.filter((b) => b.id !== id), true),
+    enter() {},
+    // Leere Kästen verschwinden, sobald man woanders hinklickt (wie in OneNote)
+    leave(id) {
+      if (!latest.current.find((b) => b.id === id)?.md.trim()) put(latest.current.filter((b) => b.id !== id), false)
+    },
+    setInk: putInk,
+    history: {
+      begin: () => past.current.push({ boxes: latest.current, ink: inkRef.current }),
+      undo() {
+        const last = past.current.pop()
+        if (!last) return false
+        put(last.boxes, false)
+        putInk(last.ink)
+        return true
+      },
+    },
+    editor: (b) => ({ markdown: b.md, onChange: (md) => put(latest.current.map((x) => (x.id === b.id ? { ...x, md } : x)), true) }),
+  }
+}
+
+function useLivePage(live, onType) {
+  const { doc } = live
+  const me = useRef(null)
+  me.current ??= {
+    origin: {}, // eigene Schritte auf der Fläche, für Rückgängig
+    open: new Set(), // hier offen: bleibt sichtbar, auch leer oder gerade von jemand anderem gelöscht
+    moving: null, // Kästen während des Ziehens: Kennung → { x, y, w }
+    editors: new Map(), // Kennung → unveränderliche Angaben, sonst baut sich der Editor neu auf
+    ink: null, // null: neu lesen
+    cleaned: false,
+  }
+  const my = me.current
+  const read = () => {
+    my.ink ??= listInk(doc)
+    const boxes = listBoxes(doc, my.open).filter((b) => my.open.has(b.id) || !isBlank(doc, b.id))
+    return { ink: my.ink, boxes: my.moving ? boxes.map((b) => ({ ...b, ...my.moving.get(b.id) })) : boxes }
+  }
+  const [shown, setShown] = useState(read)
+  const latest = useRef(shown)
+  const refresh = () => {
+    const next = read()
+    if (next.ink === latest.current.ink && JSON.stringify(next.boxes) === JSON.stringify(latest.current.boxes)) return
+    setShown((latest.current = next))
+  }
+  const refreshRef = useRef(refresh)
+  refreshRef.current = refresh
+  const undo = useRef(null)
+  useEffect(() => {
+    const ink = doc.getMap('ink')
+    let timer = 0
+    const inkChanged = () => (my.ink = null)
+    // Kurz sammeln: beim Tippen kommt für jedes Zeichen eine Änderung
+    const changed = () => (timer ||= setTimeout(() => ((timer = 0), refreshRef.current()), 30))
+    // Alles aus einer Aktion ist ein Schritt, begin() trennt die Aktionen
+    const manager = new Y.UndoManager([doc.getMap('boxes'), ink], { trackedOrigins: new Set([my.origin]), captureTimeout: Infinity })
+    undo.current = manager
+    ink.observe(inkChanged)
+    doc.on('update', changed)
+    my.ink = null
+    refreshRef.current()
+    return () => {
+      clearTimeout(timer)
+      ink.unobserve(inkChanged)
+      doc.off('update', changed)
+      manager.destroy()
+    }
+  }, [doc, my])
+
+  // Eigene Änderung auf der Fläche. Erst melden, sonst würde sie nicht gesendet
+  function change(fn) {
+    onType()
+    live.typed()
+    if (!my.cleaned) doc.transact(() => cleanBoxes(doc), 'clean')
+    my.cleaned = true
+    const out = fn()
+    refresh()
+    return out
+  }
+  return {
+    ...shown,
+    get: () => latest.current.boxes,
+    preview(next) {
+      my.moving = new Map(next.map(({ id, x, y, w }) => [id, { x, y, w }]))
+      refresh()
+    },
+    commit(next, base) {
+      my.moving = null
+      change(() => doc.transact(() => changeBoxes(doc, base, next), my.origin))
+    },
+    create: (box) =>
+      change(() => {
+        const id = newId()
+        my.open.add(id)
+        return addBox(doc, box, { id })
+      }),
+    // Jeder Kasten für sich und nicht in einer gemeinsamen Transaktion, siehe addBox
+    insert: (list) => change(() => list.map(({ md, one, ...box }) => addBox(doc, box, { fill: (text) => live.fill(text, md), origin: my.origin }))),
+    copy: (ids) => latest.current.boxes.filter((b) => ids.includes(b.id)).map(({ id, one, ...b }) => ({ ...b, md: live.read(boxText(doc, id)) })),
+    remove(id) {
+      my.open.delete(id)
+      undo.current?.stopCapturing()
+      change(() => doc.transact(() => hideBox(doc, id), my.origin))
+    },
+    enter: (id) => my.open.add(id),
+    leave(id) {
+      my.open.delete(id)
+      refresh()
+    },
+    setInk: (next, base) => change(() => doc.transact(() => changeInk(doc, base, next), my.origin)),
+    history: { begin: () => undo.current?.stopCapturing(), undo: () => !!change(() => undo.current?.undo()) },
+    editor(b) {
+      if (!my.editors.has(b.id)) my.editors.set(b.id, { doc, awareness: live.awareness, text: boxText(doc, b.id) })
+      return { live: my.editors.get(b.id), onChange: (_, mine) => mine && (onType(), live.typed()) }
+    },
+  }
+}
+
+// Alle Kästen liegen in derselben Grid-Zelle, so wächst die Fläche von selbst nach rechts und unten mit.
+// Darüber liegt die Zeichenebene; im Modus "Schreiben" klickt man durch sie hindurch.
+function Canvas({ page, editable }) {
+  const { boxes, ink } = page
+  const [focus, setFocus] = useState(null)
+  const [zoom, setZoom] = useState(1)
+  const zoomRef = useRef(1)
+  const pendingScroll = useRef(null)
+  const canvas = useRef(null)
+  const root = useRef(null)
 
   // Punkt auf der Fläche in ungezoomten Pixeln
   function local(e) {
@@ -41,22 +208,17 @@ export default function FreeCanvas({ body, editable, onChange }) {
 
   const k = useInk({
     ink,
-    setInk: (next) => {
-      inkRef.current = next
-      setInkState(next)
-      save()
-    },
+    setInk: page.setInk,
     local,
     scale: () => zoomRef.current,
     editable,
-    ownUndo: true,
+    history: page.history,
     container: root,
     // Lasso nimmt Kästen mit; ihre Höhe kennt nur das DOM
     boxes: {
-      get: () => latest.current,
-      set: commit,
+      ...page,
       rects: () =>
-        latest.current.map((b) => ({ id: b.id, x: b.x, y: b.y, w: b.w, h: canvas.current?.querySelector(`[data-box="${b.id}"]`)?.offsetHeight ?? 40 })),
+        page.get().map((b) => ({ id: b.id, x: b.x, y: b.y, w: b.w, h: canvas.current?.querySelector(`[data-box="${b.id}"]`)?.offsetHeight ?? 40 })),
     },
   })
   const drawing = k.drawing
@@ -64,9 +226,7 @@ export default function FreeCanvas({ body, editable, onChange }) {
   function create(e) {
     if (!editable || e.target !== e.currentTarget) return
     const [x, y] = local(e)
-    const box = { id: crypto.randomUUID(), x: Math.max(0, x - 12), y: Math.max(TOP, y - 12), w: NEW_WIDTH, md: '' }
-    setFocus(box.id)
-    commit([...latest.current, box], false)
+    setFocus(page.create({ x: Math.max(0, x - 12), y: Math.max(TOP, y - 12), w: NEW_WIDTH }))
   }
 
   // Kasten verschieben oder Breite ändern
@@ -74,17 +234,21 @@ export default function FreeCanvas({ body, editable, onChange }) {
     if (!editable || e.button !== 0) return
     e.preventDefault()
     const start = { x: e.clientX, y: e.clientY }
-    let moved = false
+    const base = page.get()
+    let next = null
     const onMove = (ev) => {
       const dx = (ev.clientX - start.x) / zoomRef.current
       const dy = (ev.clientY - start.y) / zoomRef.current
-      moved = true
-      patch(box.id, mode === 'move' ? { x: Math.max(0, box.x + dx), y: Math.max(TOP, box.y + dy) } : { w: Math.max(160, box.w + dx) }, false)
+      const fields = mode === 'move' ? { x: Math.max(0, box.x + dx), y: Math.max(TOP, box.y + dy) } : { w: Math.max(160, box.w + dx) }
+      if (!next) page.history.begin()
+      // Der Text kann sich währenddessen ändern, darum immer vom aktuellen Stand ausgehen
+      next = page.get().map((b) => (b.id === box.id ? { ...b, ...fields } : b))
+      page.preview(next)
     }
     const up = () => {
       removeEventListener('pointermove', onMove)
       removeEventListener('pointerup', up)
-      if (moved) save()
+      if (next) page.commit(next, base)
     }
     addEventListener('pointermove', onMove)
     addEventListener('pointerup', up)
@@ -123,16 +287,14 @@ export default function FreeCanvas({ body, editable, onChange }) {
     return () => el.removeEventListener('wheel', wheel)
   }, [])
 
-  // Leere Kästen verschwinden, sobald man woanders hinklickt (wie in OneNote)
   function leave(e, id) {
     const el = e.currentTarget
     setTimeout(() => {
-      if (!document.hasFocus() || el.contains(document.activeElement)) return
-      if (!latest.current.find((b) => b.id === id)?.md.trim()) commit(latest.current.filter((b) => b.id !== id), false)
+      if (document.hasFocus() && !el.contains(document.activeElement)) page.leave(id)
     })
   }
 
-  const strokes = useMemo(() => k.shown.map((s, i) => <Stroke key={i} s={s} />), [k.shown])
+  const strokes = useStrokes(k.shown)
   const [inkW, inkH] = useMemo(() => inkExtent(k.shown), [k.shown])
   const zoomButton = 'grid size-7 place-items-center rounded-md text-muted hover:bg-hover hover:text-text'
 
@@ -168,6 +330,7 @@ export default function FreeCanvas({ body, editable, onChange }) {
           <div
             key={b.id}
             data-box={b.id}
+            onFocus={() => page.enter(b.id)}
             onBlur={(e) => leave(e, b.id)}
             style={{ gridArea: '1 / 1', marginLeft: b.x, marginTop: b.y, width: b.w }}
             className={`group/box anim-pop relative self-start justify-self-start rounded-md border border-transparent ${editable && !drawing ? 'hover:border-line focus-within:border-line' : ''}`}
@@ -175,16 +338,15 @@ export default function FreeCanvas({ body, editable, onChange }) {
             {editable && !drawing && (
               <div className="absolute inset-x-[-1px] -top-[18px] flex h-[18px] items-center gap-1 rounded-t-md bg-hover opacity-0 transition-opacity group-hover/box:opacity-100 group-focus-within/box:opacity-100">
                 <div onPointerDown={(e) => drag(e, b, 'move')} title="Kasten verschieben" aria-label="Kasten verschieben" className="h-full flex-1 cursor-move" />
-                <button onClick={() => remove(b.id)} aria-label="Kasten löschen" className="mr-1 rounded p-0.5 text-faint hover:text-danger">
+                <button onClick={() => page.remove(b.id)} aria-label="Kasten löschen" className="mr-1 rounded p-0.5 text-faint hover:text-danger">
                   <Trash size={12} />
                 </button>
               </div>
             )}
             <div className="free-box px-3 py-1">
               <Editor
-                markdown={b.md}
+                {...page.editor(b)}
                 editable={editable}
-                onChange={(md) => patch(b.id, { md })}
                 onReady={(ed) => b.id === focus && (ed.commands.focus('end'), setFocus(null))}
               />
             </div>
