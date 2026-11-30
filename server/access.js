@@ -32,12 +32,18 @@ export function enter(db, who, adminIds = []) {
     }
     if (u?.status === 'blocked') throw new HttpError(403, 'Dein Zugang ist gesperrt. Wende dich an die Verwaltung von Nexora.', { code: 'blocked' })
     if (u?.status === 'active') return putUser(db, who, u.role, 'active')
+    // Mit der eingeladenen Adresse angemeldet: gilt ohne Link, damit die Desktop-App reicht. Die Adresse stammt aus dem
+    // geprüften Token des eigenen Mandanten. Administratorrechte gibt es nur mit dem geheimen Link
+    const invited = db.prepare("SELECT * FROM invitations WHERE status = 'open' AND expires_at >= ? ORDER BY created_at DESC").all(now()).filter((i) => sameMail(i.email, who.login))
+    const member = invited.find((i) => i.role === 'member')
+    if (member) return take(db, who, member)
     if (read(db, 'access').mode === 'entra') {
       audit(db, who, 'user.join', who.name, 'Zugang über Entra')
       return putUser(db, who, 'member', 'active')
     }
     if (u) throw new HttpError(403, 'Deine Einladung wartet auf die Bestätigung der Verwaltung.', { code: 'pending' })
-    throw new HttpError(403, 'Für dieses Konto gibt es noch keinen Zugang. Du brauchst eine Einladung.', { code: 'not_invited' })
+    if (invited.length) throw new HttpError(403, 'Du bist als Administrator eingeladen. Nimm die Einladung zuerst über den Link im Browser an.', { code: 'not_invited' })
+    throw new HttpError(403, 'Für dieses Konto gibt es noch keinen Zugang. Du brauchst eine Einladung. Hast du sie an eine andere Adresse bekommen, nimm sie über den Link im Browser an.', { code: 'not_invited' })
   })
 }
 
@@ -130,10 +136,19 @@ function openByToken(db, token) {
   return i
 }
 
-// Vor der Anmeldung: nur wer einlädt und bis wann, keine Adressen
+// Vor der Anmeldung: nur wer einlädt, bis wann und mit welcher Rolle, keine Adressen
 export function previewInvitation(db, token) {
   const i = openByToken(db, token)
-  return { invitedBy: getUser(db, i.invited_by)?.name ?? 'Die Verwaltung', expiresAt: i.expires_at }
+  return { invitedBy: getUser(db, i.invited_by)?.name ?? 'Die Verwaltung', expiresAt: i.expires_at, role: i.role }
+}
+
+// Eingeladene Adresse und Konto passen zusammen
+function take(db, who, i) {
+  // Eine ältere Einladung, die für dasselbe Konto noch auf Bestätigung wartet, ist damit erledigt
+  db.prepare("UPDATE invitations SET status = 'revoked' WHERE accepted_by = ? AND status = 'pending'").run(who.id)
+  db.prepare("UPDATE invitations SET status = 'accepted', accepted_by = ? WHERE id = ?").run(who.id, i.id)
+  audit(db, who, 'invite.accept', i.email, `Rolle ${ROLES[i.role]}`)
+  return putUser(db, who, i.role, 'active')
 }
 
 export function acceptInvitation(db, who, token) {
@@ -147,13 +162,9 @@ export function acceptInvitation(db, who, token) {
       if (match) db.prepare("UPDATE invitations SET status = 'accepted', accepted_by = ? WHERE id = ?").run(who.id, i.id)
       return putUser(db, who, u.role, 'active')
     }
-    // Eine ältere Einladung, die für dasselbe Konto noch auf Bestätigung wartet, ist damit erledigt
+    if (match) return take(db, who, i)
     db.prepare("UPDATE invitations SET status = 'revoked' WHERE accepted_by = ? AND status = 'pending'").run(who.id)
-    db.prepare('UPDATE invitations SET status = ?, accepted_by = ? WHERE id = ?').run(match ? 'accepted' : 'pending', who.id, i.id)
-    if (match) {
-      audit(db, who, 'invite.accept', i.email, `Rolle ${ROLES[i.role]}`)
-      return putUser(db, who, i.role, 'active')
-    }
+    db.prepare("UPDATE invitations SET status = 'pending', accepted_by = ? WHERE id = ?").run(who.id, i.id)
     // Anderes Konto als eingeladen (Alias, Gast oder weitergeleiteter Link): ein Admin entscheidet
     audit(db, who, 'invite.pending', i.email, `Angemeldet als ${who.login ?? 'unbekannt'}, wartet auf Bestätigung`)
     return putUser(db, who, 'member', 'pending')

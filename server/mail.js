@@ -37,13 +37,21 @@ export async function sendMail(smtp, { to, subject, text, html }) {
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 
-export function invitationMail({ to, inviter, link, expires }) {
+// Mitglieder brauchen nur die Desktop-App, Administratoren nehmen die Einladung im Browser an.
+// Der Link führt immer auf die Seite der Einladung, nie direkt zur .exe: solche Links halten Mailfilter oft auf
+export function invitationMail({ to, inviter, link, expires, role }) {
   const until = new Date(expires).toLocaleDateString('de-DE', { dateStyle: 'long' })
-  const lines = [`${inviter} hat dich zum Nexora-Server eingeladen.`, `Melde dich mit deinem Microsoft-Konto an. Die Einladung gilt einmal und bis zum ${until}.`]
+  const app = role !== 'admin'
+  const action = app ? 'Nexora herunterladen' : 'Einladung annehmen'
+  const lines = [
+    `${inviter} hat dich zu Nexora eingeladen.`,
+    app ? 'Lade Nexora über den Link herunter und installiere es. Melde dich beim ersten Start mit deinem Microsoft-Konto an. Der Team-Server ist meist schon eingetragen.' : 'Nimm die Einladung im Browser mit deinem Microsoft-Konto an. Danach kannst du dort auch Nexora herunterladen.',
+    `Die Einladung gilt einmal und bis zum ${until}.`,
+  ]
   return {
     to,
     subject: 'Einladung zu Nexora',
-    text: `Hallo,\n\n${lines.join('\n')}\n\nEinladung annehmen:\n${link}\n\nDu erwartest keine Einladung? Dann kannst du diese Mail ignorieren.\n`,
-    html: `<div style="font-family:system-ui,'Segoe UI',sans-serif;font-size:15px;line-height:1.6;color:#16191a"><p>Hallo,</p><p>${lines.map(esc).join('<br>')}</p><p><a href="${esc(link)}" style="display:inline-block;padding:10px 16px;border-radius:6px;background:#0e6f78;color:#fafbfb;text-decoration:none">Einladung annehmen</a></p><p style="font-size:13px;color:#586064">Falls der Knopf nicht geht: ${esc(link)}</p><p style="font-size:13px;color:#586064">Du erwartest keine Einladung? Dann kannst du diese Mail ignorieren.</p></div>`,
+    text: `Hallo,\n\n${lines.join('\n')}\n\n${action}:\n${link}\n\nDu erwartest keine Einladung? Dann kannst du diese Mail ignorieren.\n`,
+    html: `<div style="font-family:system-ui,'Segoe UI',sans-serif;font-size:15px;line-height:1.6;color:#16191a"><p>Hallo,</p><p>${lines.map(esc).join('<br>')}</p><p><a href="${esc(link)}" style="display:inline-block;padding:10px 16px;border-radius:6px;background:#0e6f78;color:#fafbfb;text-decoration:none">${action}</a></p><p style="font-size:13px;color:#586064">Falls der Knopf nicht geht: ${esc(link)}</p><p style="font-size:13px;color:#586064">Du erwartest keine Einladung? Dann kannst du diese Mail ignorieren.</p></div>`,
   }
 }

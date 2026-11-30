@@ -11,13 +11,15 @@ const KINDS = {
   normal: 'border border-line bg-raised hover:bg-hover',
   danger: 'border border-danger text-danger hover:bg-hover',
 }
+const BUTTON = 'inline-flex min-h-9 items-center justify-center gap-2 whitespace-nowrap rounded-md px-3 py-1.5 active:translate-y-px disabled:opacity-60'
 export function Button({ kind = 'normal', busy = false, className = '', children, ...props }) {
   return (
-    <button type="button" {...props} disabled={busy || props.disabled} aria-busy={busy || undefined} className={`inline-flex min-h-9 items-center justify-center gap-2 whitespace-nowrap rounded-md px-3 py-1.5 active:translate-y-px disabled:opacity-60 ${KINDS[kind]} ${className}`}>
+    <button type="button" {...props} disabled={busy || props.disabled} aria-busy={busy || undefined} className={`${BUTTON} ${KINDS[kind]} ${className}`}>
       {children}
     </button>
   )
 }
+export const LinkButton = ({ kind = 'normal', className = '', children, ...props }) => <a {...props} className={`${BUTTON} ${KINDS[kind]} ${className}`}>{children}</a>
 
 const CONTROL = 'w-full rounded-md border bg-raised px-3 py-1.5 min-h-9'
 

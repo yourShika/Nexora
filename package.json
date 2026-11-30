@@ -16,7 +16,7 @@
     "build:web": "vite build --config server/web/vite.config.js",
     "tauri": "tauri",
     "app": "tauri dev --config src-tauri/tauri.dev.json",
-    "test": "node --disable-warning=ExperimentalWarning --test src/*.test.js server/*.test.js",
+    "test": "node --disable-warning=ExperimentalWarning --test src/*.test.js server/*.test.js tools/*.test.mjs",
     "release": "node tools/release.mjs"
   },
   "dependencies": {

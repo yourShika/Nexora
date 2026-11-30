@@ -176,7 +176,7 @@ function InviteLink({ result, onClose }) {
         {mailed ? <Note kind="ok">Die Mail an {invitation.email} ist verschickt.</Note>
           : mailError ? <Note kind="error">Die Mail an {invitation.email} ging nicht raus. {mailError} Schick den Link selbst.</Note>
             : <Note>Es ist kein Mailserver eingerichtet. Schick den Link selbst an {invitation.email}.</Note>}
-        <CopyField label="Link zur Einladung" value={link} help={`Gilt einmal und bis ${dateTime(invitation.expiresAt)}. Der Link wird nur jetzt angezeigt.`} />
+        <CopyField label="Link zur Einladung" value={link} help={`${invitation.role === 'admin' ? 'Die Einladung wird im Browser angenommen.' : 'Der Link führt zum Download von Nexora. Die Einladung gilt, sobald sich die Person mit dieser Adresse anmeldet.'} Sie gilt einmal und bis ${dateTime(invitation.expiresAt)}. Der Link wird nur jetzt angezeigt.`} />
         <div className="flex justify-end"><Button kind="primary" onClick={onClose}>Fertig</Button></div>
       </div>
     </Dialog>

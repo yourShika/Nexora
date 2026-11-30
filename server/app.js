@@ -7,6 +7,7 @@ import {
 import { keyStore, verifyToken } from './auth.js'
 import { listBackups, runBackup } from './backup.js'
 import { audit, getSetting, tx } from './db.js'
+import { appDownload } from './download.js'
 import { HttpError } from './errors.js'
 import { receive, sendFile } from './files.js'
 import { invitationMail, sendMail } from './mail.js'
@@ -42,10 +43,11 @@ async function readJson(req, max) {
   return body
 }
 
-// cfg: tenant, clientId, authority, version, db, dataDir, publicUrl, adminIds, secretKey, publicDir, keyFor (Tests)
+// cfg: tenant, clientId, authority, version, db, dataDir, publicUrl, adminIds, secretKey, publicDir, downloadDir, keyFor (Tests)
 export function createServer(cfg) {
   const { db } = cfg
   const keyFor = cfg.keyFor ?? keyStore(`${cfg.authority}/discovery/v2.0/keys`)
+  const app = appDownload(cfg.downloadDir ?? '', cfg.publicUrl)
   const web = cfg.publicDir ? staticFiles(cfg.publicDir, cfg.authority) : () => false
 
   const send = (res, status, body, headers = {}) => {
@@ -90,7 +92,7 @@ export function createServer(cfg) {
       const smtp = smtpForSending(db, cfg.secretKey)
       if (smtp) {
         const i = getInvitation(db, id)
-        await sendMail(smtp, invitationMail({ to: i.email, inviter: actor.name, link, expires: i.expiresAt }))
+        await sendMail(smtp, invitationMail({ to: i.email, inviter: actor.name, link, expires: i.expiresAt, role: i.role }))
         noteSent(db, id)
         mailed = true
       }
@@ -148,6 +150,9 @@ export function createServer(cfg) {
     ['GET', '/health', null, () => (db.prepare('SELECT 1').get(), { ok: true, version: cfg.version })],
     // Was die Desktop-App und der Browser für die Anmeldung brauchen; so steht dort kein Mandant fest
     ['GET', '/api/config', null, () => ({ tenant: cfg.tenant, clientId: cfg.clientId, authority: cfg.authority, scope: `api://${cfg.clientId}/access_as_user` })],
+    // Desktop-App, ohne Anmeldung: derselbe Installer liegt auch öffentlich auf GitHub
+    ['GET', '/api/app', null, () => app.info()],
+    ['GET', '/api/app/download', null, ({ res }) => app.send(res), { raw: true }],
     ['GET', '/api/me', user, ({ me }) => me],
     ['POST', '/api/invitations/preview', null, ({ body }) => previewInvitation(db, body.token)],
     ['POST', '/api/invitations/accept', identity, ({ me, body }) => acceptInvitation(db, me, body.token)],

@@ -7,3 +7,4 @@ installer/
 server/.env
 server/data/
 server/public/
+server/download/*.exe

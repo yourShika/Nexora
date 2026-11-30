@@ -1,17 +1,19 @@
 // Rahmen der Weboberfläche: Anmeldung, Einladung, Navigation nach Rolle
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowClockwise, ClockCounterClockwise, GearSix, Notebook, List, SignOut, UserCircle, UsersThree, X } from '@phosphor-icons/react'
+import { ArrowClockwise, ClockCounterClockwise, DownloadSimple, GearSix, Notebook, List, SignOut, UserCircle, UsersThree, X } from '@phosphor-icons/react'
 import icon from '../../src-tauri/icons/icon.svg'
 import { api } from './api.js'
 import Audit from './Audit.jsx'
 import { login, logout, SignedOut, startAuth } from './auth.js'
+import Download from './Download.jsx'
 import Notebooks from './Notebooks.jsx'
 import Settings from './Settings.jsx'
 import { signInError } from './signin.js'
-import { Button, CopyField, dateTime, Loading, Note, Page, ROLES } from './ui.jsx'
+import { Button, CopyField, dateTime, LinkButton, Loading, Note, Page, ROLES } from './ui.jsx'
 import Users from './Users.jsx'
 
 const INVITE = 'nexora-einladung'
+const APP = '/app' // Download der Desktop-App, ohne Anmeldung
 const PAGES = {
   '/konto': ['Mein Konto', UserCircle],
   '/notizbuecher': ['Notizbücher', Notebook],
@@ -63,15 +65,17 @@ export default function App({ config }) {
     )
   }, [config, enter])
 
-  function inviteDone() {
+  // Mitglieder arbeiten in der App: für sie geht es nach dem Annehmen mit dem Download weiter
+  function inviteDone(to = '/konto') {
     sessionStorage.removeItem(INVITE)
-    history.replaceState(null, '', '/konto')
-    setPath('/konto')
+    history.replaceState(null, '', to)
+    setPath(to)
   }
 
+  if (path === APP) return <Gate title="Nexora installieren"><Download /></Gate>
   if (state.view === 'loading') return <Gate title="Nexora"><Loading rows={2} /></Gate>
   if (state.view === 'login') return <Login error={state.error} />
-  if (state.view === 'invite') return <Invite account={state.account} onDone={() => (inviteDone(), enter())} onSkip={() => (inviteDone(), state.account ? enter() : setState({ view: 'login' }))} />
+  if (state.view === 'invite') return <Invite account={state.account} onDone={(me) => (inviteDone(me.status === 'active' && me.role !== 'admin' ? APP : '/konto'), enter())} onSkip={() => (inviteDone(), state.account ? enter() : setState({ view: 'login' }))} />
   if (state.view === 'denied') return <Denied error={state.error} onRetry={enter} />
   if (state.view === 'error') {
     return (
@@ -132,6 +136,7 @@ function Login({ error }) {
       <p className="text-muted">Hier verwaltest du den Team-Server. Deine Notizen schreibst du in der Desktop-App.</p>
       {error && <Note kind="error">{error}</Note>}
       <SignIn>Mit Microsoft anmelden</SignIn>
+      <LinkButton href={APP}><DownloadSimple size={16} aria-hidden /> Nexora für Windows herunterladen</LinkButton>
     </Gate>
   )
 }
@@ -166,18 +171,40 @@ function Invite({ account, onDone, onSkip }) {
     setBusy(true)
     setError(null)
     try {
-      await api('POST', '/api/invitations/accept', { token })
-      onDone()
+      onDone(await api('POST', '/api/invitations/accept', { token }))
     } catch (e) {
       setError(e)
       setBusy(false)
     }
   }
   const gone = error?.code === 'invite_gone' || error?.code === 'blocked'
+  // Mitglieder brauchen nur die App, dort gilt die Einladung von selbst. Annehmen im Browser bleibt für abweichende Adressen
+  if (preview?.role === 'member' && !account && !gone) {
+    return (
+      <Gate title="Willkommen bei Nexora">
+        {error && <Note kind="error">{error.message}</Note>}
+        <p>{preview.invitedBy} hat dich eingeladen. Die Einladung gilt bis {dateTime(preview.expiresAt)}. Melde dich in Nexora mit dem Microsoft-Konto an, dessen Adresse eingeladen wurde.</p>
+        <Download />
+        <details>
+          <summary className="cursor-pointer rounded text-muted hover:text-text">Du meldest dich mit einer anderen Adresse oder als Gast an?</summary>
+          <div className="mt-3 grid gap-3">
+            <p className="text-muted">Nimm die Einladung dann hier im Browser an. Passt die Adresse nicht zur Einladung, muss ein Administrator sie noch bestätigen.</p>
+            <SignIn kind="normal">Mit Microsoft anmelden</SignIn>
+          </div>
+        </details>
+      </Gate>
+    )
+  }
   return (
     <Gate title={gone ? 'Einladung nicht gültig' : 'Einladung zu Nexora'}>
       {error && <Note kind="error">{error.message}</Note>}
-      {gone ? <Button kind="primary" onClick={onSkip}>Zur Anmeldung</Button> : !preview ? (error ? <Button onClick={load}><ArrowClockwise size={16} aria-hidden /> Noch einmal versuchen</Button> : <Loading rows={1} />) : (
+      {gone ? (
+        <>
+          {error.code === 'invite_gone' && <p>Hast du dich in Nexora schon angemeldet, brauchst du sie nicht mehr. Du kannst die App hier noch einmal herunterladen.</p>}
+          {error.code === 'invite_gone' && <LinkButton kind="primary" href={APP}><DownloadSimple size={16} aria-hidden /> Nexora herunterladen</LinkButton>}
+          <Button onClick={onSkip}>Zur Anmeldung im Browser</Button>
+        </>
+      ) : !preview ? (error ? <Button onClick={load}><ArrowClockwise size={16} aria-hidden /> Noch einmal versuchen</Button> : <Loading rows={1} />) : (
         <>
           <p>{preview.invitedBy} hat dich eingeladen. Die Einladung gilt einmal und bis {dateTime(preview.expiresAt)}.</p>
           {account ? (
@@ -248,6 +275,7 @@ function Account({ me }) {
           ))}
         </dl>
         <CopyField label="Adresse für die Desktop-App" value={location.origin} help="Trage sie in Nexora unter Einstellungen, Team-Server ein und melde dich dort an." />
+        <LinkButton href={APP} className="justify-self-start"><DownloadSimple size={16} aria-hidden /> Nexora für Windows herunterladen</LinkButton>
       </div>
     </Page>
   )

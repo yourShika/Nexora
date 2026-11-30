@@ -43,12 +43,13 @@ const authority = env.NEXORA_AUTHORITY || `https://login.microsoftonline.com/${t
 const port = Number(env.PORT || 8080)
 const dataDir = env.DATA_DIR || './data'
 const publicDir = fileURLToPath(new URL('./public', import.meta.url))
+const downloadDir = fileURLToPath(new URL('./download', import.meta.url))
 
 const db = openDb(dataDir)
 cleanUploads(dataDir)
 publishTexts(db)
 const stopBackups = startBackups(db, dataDir)
-const server = createServer({ tenant, clientId, authority, version, db, dataDir, publicUrl, adminIds, secretKey, publicDir })
+const server = createServer({ tenant, clientId, authority, version, db, dataDir, publicUrl, adminIds, secretKey, publicDir, downloadDir })
 server.listen(port, () => console.log(`Nexora-Server ${version} auf Port ${port}`))
 
 // Container beenden: laufende Anfragen abschließen, Datenbank sauber schließen

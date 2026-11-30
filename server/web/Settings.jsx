@@ -73,7 +73,7 @@ function Access({ data, onSaved }) {
   const f = useSection('access', data.access, onSaved)
   return (
     <Section title="Zugang" text="Legt fest, wer sich auf diesem Server anmelden darf. Bestehende und gesperrte Konten bleiben, wie sie sind." onSubmit={f.submit}>
-      <Field label="Wer darf auf den Server?" options={[['invited', 'Nur eingeladene Personen'], ['entra', 'Alle, die Entra zulässt']]} {...f.text('mode')} help={f.v.mode === 'entra' ? 'Jedes Konto, das sich bei der Entra-App anmelden darf, wird beim ersten Mal Mitglied. Begrenze den Kreis in Entra.' : 'Neue Personen brauchen eine Einladung.'} />
+      <Field label="Wer darf auf den Server?" options={[['invited', 'Nur eingeladene Personen'], ['entra', 'Alle, die Entra zulässt']]} {...f.text('mode')} help={f.v.mode === 'entra' ? `Jedes Konto, das sich bei der Entra-App anmelden darf, wird beim ersten Mal Mitglied. Begrenze den Kreis in Entra. Zum Installieren gibst du ihnen diese Adresse: ${location.origin}/app` : 'Neue Personen brauchen eine Einladung. Mitglieder müssen sie nicht im Browser annehmen: Sie gilt, sobald sie sich mit der eingeladenen Adresse anmelden.'} />
       <Field label="Einladungen gelten (Tage)" min={1} max={60} className="max-w-56" {...f.number('inviteDays')} help="Gilt für neue und erneut gesendete Einladungen." />
       {f.footer}
     </Section>

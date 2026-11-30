@@ -25,6 +25,8 @@ WORKDIR /app
 COPY package.json ./
 COPY --from=deps /app/node_modules ./node_modules
 COPY server/package.json server/*.js ./server/
+# Installer der Desktop-App, nur bei einem Release dabei (siehe Workflow)
+COPY server/download ./server/download
 COPY --from=web /app/server/public ./server/public
 # /data gehört dem Benutzer node; ein benanntes Volume übernimmt das beim ersten Start, ohne Startskript
 RUN mkdir -p /data && chown node:node /data

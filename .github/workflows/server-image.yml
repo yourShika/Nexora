@@ -11,6 +11,7 @@ on:
       - src/Shares.jsx
       - package.json
       - package-lock.json
+      - tools/installer-check.*
       - .dockerignore
       - .github/workflows/server-image.yml
   release:
@@ -54,6 +55,17 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           npm test --workspace=nexora-server
+          node --test tools/installer-check.test.mjs
+
+      # Den Installer aus genau diesem Release, nur mit gültiger Signatur
+      - name: Installer der App holen und prüfen
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --dir "$RUNNER_TEMP/app" --pattern "Nexora_${VERSION}_x64-setup.exe" --pattern latest.json
+          node tools/installer-check.mjs "$RUNNER_TEMP/app" "$VERSION"
+          cp "$RUNNER_TEMP/app/Nexora_${VERSION}_x64-setup.exe" server/download/
 
       - name: Image bauen
         run: |
@@ -68,6 +80,7 @@ jobs:
         run: |
           trap 'docker logs nexora || true' ERR
           docker run -d --name nexora -p 127.0.0.1:8092:8080 -v nexora-test:/data \
+            -e NEXORA_PUBLIC_URL=https://nexora.example.test \
             -e NEXORA_TENANT_ID=11111111-2222-3333-4444-555555555555 \
             -e NEXORA_CLIENT_ID=99999999-8888-7777-6666-555555555555 "$IMAGE:$VERSION"
           healthy() {
@@ -84,6 +97,12 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8092/api/admin/users)" = 401
           test "$(docker exec nexora id -u)" != 0
           docker exec nexora test -f /data/nexora-server.db
+          curl -fsS http://127.0.0.1:8092/app | grep -F '<div id="root">'
+          if [ "$GITHUB_EVENT_NAME" = release ]; then
+            curl -fsS -D /tmp/headers -o /tmp/setup.exe http://127.0.0.1:8092/api/app/download
+            grep -iF 'filename="Nexora-Setup--nexora.example.test.exe"' /tmp/headers
+            cmp /tmp/setup.exe "server/download/Nexora_${VERSION}_x64-setup.exe"
+          fi
           docker exec nexora test ! -e /app/server/testing.js
           docker restart nexora
           healthy
