@@ -136,6 +136,12 @@ pub fn run() {
             sql: include_str!("../migrations/012_team.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 13,
+            description: "texte",
+            sql: include_str!("../migrations/013_texte.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     tauri::Builder::default()

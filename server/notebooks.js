@@ -367,11 +367,15 @@ function applyOp(db, me, nb, op, device) {
 
   let conflict = false
   let shared = null
-  const known = old && getText(db, nb.id, op.id)
-  if (op.text && old) {
+  let known = getText(db, nb.id, op.id)
+  if (old?.gone && known && op.body !== undefined && op.base === n.body_rev) {
+    dropText(db, nb.id, op.id) // zurückgeholt: der Text beginnt neu
+    known = undefined
+  }
+  if (op.text) {
     const [seed, update] = [op.text.seed, bytes(op.text.update)]
     // Ein neuer gemeinsamer Text entsteht nur aus dem Stand, der hier gespeichert ist
-    if (known ? known.seed !== seed : (op.base ?? null) !== n.body_rev) conflict = true
+    if (known ? known.seed !== seed : old && (op.base ?? null) !== n.body_rev) conflict = true
     else {
       const [t, changed] = addUpdate(db, me, nb.id, op.id, seed, update)
       // Nur wer alle Änderungen kannte, schickt auch das richtige Markdown dazu
@@ -386,10 +390,10 @@ function applyOp(db, me, nb, op, device) {
         db.prepare("UPDATE texts SET body_seq = seq, sent_seq = seq, writers = '[]' WHERE notebook_id = ? AND node_id = ?").run(nb.id, op.id)
       }
       // Nichts Neues: keine neue Nummer, sonst holen alle den Eintrag noch einmal
-      if (!changed && !n.newBody && !old.gone && !Object.keys(op.set ?? {}).length && known?.body_seq === known?.seq) return { id: n.id, rev: n.rev, bodyRev: n.body_rev, text: shared }
+      if (old && !changed && !n.newBody && !old.gone && !Object.keys(op.set ?? {}).length && known?.body_seq === known?.seq) return { id: n.id, rev: n.rev, bodyRev: n.body_rev, text: shared }
     }
-  } else if (known && op.body !== undefined && op.body !== n.body && !((old.gone || op.body.startsWith(CANVAS)) && op.base === n.body_rev && known.body_seq === known.seq)) {
-    conflict = true // gemeinsamer Text: einfach ersetzen darf ihn nur, wer ihn zur freien Seite macht oder einen entfernten Eintrag zurückholt
+  } else if (known && op.body !== undefined && op.body !== n.body && !(op.body.startsWith(CANVAS) && op.base === n.body_rev && known.body_seq === known.seq)) {
+    conflict = true // gemeinsamer Text: einfach ersetzen darf ihn nur, wer ihn zur freien Seite macht
   } else if (op.body !== undefined && op.body !== n.body) {
     const base = op.base ?? null
     // Ging nur die Antwort verloren, kommt der Text vom selben PC noch einmal mit demselben alten Stand: kein Konflikt

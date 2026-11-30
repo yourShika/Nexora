@@ -7,9 +7,11 @@ import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { person, startServer, tempDir } from '../server/testing.js'
 import { createTeamSync, filePaths } from './teamsync.js'
+import { texts } from './testing.js'
 
 const MIGRATIONS = new URL('../src-tauri/migrations/', import.meta.url)
 const NB = 'nb-team'
+const FREE = '<!-- nexora:canvas -->\n' // freie Seite: kein gemeinsamer Text
 const sha = (data) => createHash('sha256').update(data).digest('hex')
 
 // Wie @tauri-apps/plugin-sql: $1, $2, … und rowsAffected
@@ -85,7 +87,7 @@ async function setup(t, cfg) {
     c.read = (path) => (existsSync(local(path)) ? readFileSync(local(path), 'utf8') : null)
     c.start = () => {
       c.team = createTeamSync({
-        sql: c.sql, files: c.files,
+        sql: c.sql, files: c.files, texts,
         api: async (method, path, body) => (await request(method, path, body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json(),
       })
     }
@@ -194,30 +196,32 @@ test('Offline: verschiedene Felder werden zusammengeführt, beim selben Feld zä
   assert.equal(anna.get('row').title, 'B')
 })
 
-test('Textkonflikt: fremde Fassung bleibt, die eigene kommt als Seite daneben, auch bei Listenpunkten', async (t) => {
+test('Freie Seiten: fremde Fassung bleibt, die eigene kommt als Seite daneben, auch bei Listenpunkten', async (t) => {
   const { anna, ben, equal } = await setup(t)
+  for (const id of ['page', 'row']) anna.set(id, { body: `${FREE}${id}` })
+  await equal()
   for (const id of ['page', 'row']) {
-    anna.set(id, { body: `${id} von Anna` })
-    ben.set(id, { body: `${id} von Ben` })
+    anna.set(id, { body: `${FREE}${id} von Anna` })
+    ben.set(id, { body: `${FREE}${id} von Ben` })
   }
   await anna.sync()
   const { conflicts } = await ben.sync()
   assert.deepEqual(conflicts.map((c) => c.id).sort(), ['page', 'row'])
   await equal()
-  assert.equal(ben.get('page').body, 'page von Anna')
+  assert.equal(ben.get('page').body, `${FREE}page von Anna`)
   const copies = anna.all("title LIKE '%Fassung von Ben%'")
-  assert.deepEqual(copies.map((c) => [c.kind, c.parent_id, c.body]).sort(), [['page', NB, 'row von Ben'], ['page', 'sec', 'page von Ben']])
+  assert.deepEqual(copies.map((c) => [c.kind, c.parent_id, c.body]).sort(), [['page', NB, `${FREE}row von Ben`], ['page', 'sec', `${FREE}page von Ben`]])
   // Gleicher Text ist kein Konflikt
-  anna.set('page', { body: 'gleich' })
-  ben.set('page', { body: 'gleich' })
+  anna.set('page', { body: `${FREE}gleich` })
+  ben.set('page', { body: `${FREE}gleich` })
   await equal()
   assert.equal(anna.all("title LIKE '%Fassung von%'").length, 2)
 })
 
-test('Konflikt erst beim Senden: jemand war zwischen Abrufen und Senden schneller', async (t) => {
+test('Jemand war zwischen Abrufen und Senden schneller: beide Texte bleiben', async (t) => {
   const { anna, ben, equal } = await setup(t)
-  ben.set('page', { body: 'Ben' })
-  anna.set('page', { body: 'Anna' })
+  ben.set('page', { body: 'Text eins\n\nBen' })
+  anna.set('page', { body: 'Anna\n\nText eins' })
   // Anna überträgt genau zwischen Bens Abruf und seinem Senden
   const { stat } = ben.files
   let once = true
@@ -233,14 +237,14 @@ test('Konflikt erst beim Senden: jemand war zwischen Abrufen und Senden schnelle
   ben.sql.select = select
   ben.files.stat = stat
   await equal()
-  assert.equal(anna.get('page').body, 'Anna')
-  assert.deepEqual(anna.all("title LIKE '%Fassung von Ben%'").map((n) => n.body), ['Ben'])
+  assert.equal(anna.get('page').body, 'Anna\n\nText eins\n\nBen')
+  assert.equal(anna.all("title LIKE '%Fassung von%'").length, 0)
 })
 
 test('Nur der Titel gesendet, während jemand anderes den Text ändert: dessen Text wird nicht überschrieben', async (t) => {
   const { anna, ben, equal } = await setup(t)
   ben.set('page', { title: 'Nur Titel' })
-  anna.set('page', { body: 'Neuer Text von Anna' })
+  anna.set('page', { body: 'Text eins\n\nNeu von Anna' })
   const select = ben.sql.select
   let once = true
   ben.sql.select = async (text, args) => {
@@ -252,10 +256,10 @@ test('Nur der Titel gesendet, während jemand anderes den Text ändert: dessen T
   }
   await ben.sync()
   ben.sql.select = select
-  ben.set('page', { body: 'Ben tippt weiter' })
+  ben.set('page', { body: 'Ben tippt weiter\n\nText eins' })
   await equal()
-  assert.equal(anna.get('page').body, 'Neuer Text von Anna')
-  assert.deepEqual(anna.all("title LIKE '%Fassung von Ben%'").map((n) => n.body), ['Ben tippt weiter'])
+  assert.equal(anna.get('page').body, 'Ben tippt weiter\n\nText eins\n\nNeu von Anna')
+  assert.equal(anna.all("title LIKE '%Fassung von%'").length, 0)
 })
 
 test('Verlorene Antwort: derselbe PC erzeugt keinen Konflikt mit sich selbst, auch wenn weitergetippt wurde', async (t) => {
@@ -274,7 +278,7 @@ test('Weitertippen während der Übertragung geht nicht verloren', async (t) => 
   ben.set('page', { body: 'a' })
   const execute = ben.sql.execute
   ben.sql.execute = async (text, args) => {
-    if (text.includes('INTO team_nodes') && args[1] === 'page') ben.set('page', { body: 'ab' })
+    if (text.includes('INTO team_nodes') && args[1] === 'page') ben.set('page', { body: 'ab' }) // Schreiben außerhalb des Editors
     return execute(text, args)
   }
   await ben.sync()
@@ -487,7 +491,7 @@ test('Zugriff entzogen: Kopie und ihre Dateien verschwinden, Eigenes bleibt als 
   const { removed } = await ben.sync()
   assert.deepEqual(removed.map((r) => [r.title, r.reason]), [['Runbooks', 'no_access']])
   for (const id of [NB, 'sec', 'page', 'list', 'row', 'r2']) assert.equal(ben.get(id), undefined, id)
-  for (const table of ['team_notebooks', 'team_nodes', 'team_activity', 'team_files']) assert.equal(ben.sql.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0, table)
+  for (const table of ['team_notebooks', 'team_nodes', 'team_activity', 'team_files', 'team_texts']) assert.equal(ben.sql.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0, table)
   const saved = ben.all(`parent_id = '${removed[0].rescued}'`)
   assert.equal(ben.get(removed[0].rescued).title, 'Eigene Änderungen: Runbooks')
   assert.deepEqual(saved.map((n) => n.title).sort(), ['Eigene Liste', 'Kommentar zu Punkt 1', 'Neustart', 'Neuer Punkt', 'Punkt 1'].sort())
@@ -785,8 +789,10 @@ test('Zufallstest: alle PCs kommen auf denselben Stand, jeder geschriebene Text 
     const written = new Set()
     const replaced = new Set()
     const text = (c) => {
-      written.add(`Text ${c.who} ${++n}`)
-      return `Text ${c.who} ${n}`
+      // Deutlich verschieden, sonst gilt ein neuer Absatz als Änderung eines anderen
+      const word = `${sha(`${seed} ${c.who} ${++n}`).slice(0, 12)}.`
+      written.add(word)
+      return word
     }
     for (let step = 0; step < 120; step++) {
       const c = pick([anna, ben, carla])
@@ -795,9 +801,12 @@ test('Zufallstest: alle PCs kommen auf denselben Stand, jeder geschriebene Text 
       const below = (id, above) => (id === above ? true : id ? below(c.get(id)?.parent_id, above) : false)
       const places = c.all("deleted_at IS NULL AND kind IN ('section', 'page')").filter((p) => node && !below(p.id, node.id))
       const what = rnd(10)
-      if (what < 3 && node) {
-        replaced.add(node.body)
-        c.set(node.id, { body: text(c) })
+      if (what < 3 && node && node.kind !== 'section') {
+        // Absatz davor, dahinter oder in der Mitte einfügen, manchmal einen löschen
+        const parts = node.body.split('\n\n').filter(Boolean)
+        if (parts.length && !rnd(4)) replaced.add(parts.splice(rnd(parts.length), 1)[0])
+        else parts.splice(rnd(parts.length + 1), 0, text(c))
+        c.set(node.id, { body: parts.join('\n\n') })
       } else if (what === 9 && deleting && node && rnd(2)) rnd(2) ? c.purge(node.id) : c.set(node.id, { deleted_at: '2026-01-01' })
       else if (what < 4 && node) c.set(node.id, { title: `Titel ${n++}` })
       else if (what < 5 && places.length) c.add(`s${seed}-${n++}`, 'page', pick(places).id, 'Neu', { body: text(c) })
@@ -806,8 +815,87 @@ test('Zufallstest: alle PCs kommen auf denselben Stand, jeder geschriebene Text 
       else if (rnd(3)) await c.sync()
     }
     const tree = await equal(anna, ben, carla)
-    if (!deleting) for (const w of written) assert.ok(replaced.has(w) || tree.some((r) => r.body === w), `Lauf ${seed}: ${w} fehlt`)
+    if (!deleting) for (const w of written) assert.ok(replaced.has(w) || tree.some((r) => r.body.includes(w)), `Lauf ${seed}: ${w} fehlt`)
+    const everything = tree.map((r) => r.body).join('\n')
+    const copies = tree.some((r) => r.title.includes('(Fassung von'))
+    if (!copies) for (const w of written) assert.ok(everything.split(w).length <= 2, `Lauf ${seed}: ${w} steht doppelt da`)
+    if (!deleting) assert.ok(!copies, `Lauf ${seed}: unnötige Kopie`)
     const nrs = tree.filter((r) => r.kind === 'row').map((r) => r.props.nr)
     assert.equal(new Set(nrs).size, nrs.length, 'Nummern doppelt')
   }
+})
+
+test('Offline am selben Text: beide Änderungen kommen zusammen, ohne Kopie, auch nach einem Neustart und bei Listenpunkten', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  const start = '# Ablauf\n\nErster Absatz.\n\n- eins\n- zwei\n\n```powershell\nGet-Service\nGet-Process\n```'
+  for (const id of ['page', 'row']) anna.set(id, { body: start })
+  await equal()
+  ben.offline = true
+  for (const round of [1, 2]) {
+    for (const id of ['page', 'row']) {
+      anna.set(id, { body: anna.get(id).body.replace('- eins', `- eins\n- Anna ${round}`).replace('Get-Service', `Get-Service # A${round}`) })
+      ben.set(id, { body: ben.get(id).body.replace('Erster', `Ben ${round}, erster`).replace('Erster', 'erster').replace('Get-Process', `Get-Process # B${round}`) })
+    }
+    await anna.sync()
+    await assert.rejects(ben.team.run(), /nicht erreichbar/)
+    ben.start()
+  }
+  ben.offline = false
+  await equal()
+  for (const id of ['page', 'row']) {
+    for (const part of ['Anna 1', 'Anna 2', 'Ben 1', 'A1', 'A2', 'B1', 'B2', '# Ablauf', '- zwei']) assert.equal(anna.get(id).body.split(part).length, 2, `${id}: ${part}\n${anna.get(id).body}`)
+  }
+  assert.equal(anna.all("title LIKE '%Fassung von%'").length, 0)
+  // Danach ist Ruhe: niemand überträgt noch etwas
+  ben.requests.length = 0
+  await ben.sync()
+  assert.deepEqual(ben.requests, ['POST /api/notebooks/status'])
+})
+
+test('Verlorene Antwort bei gemeinsamem Text: nichts steht doppelt da', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  for (const [i, c] of [ben, anna, ben].entries()) {
+    c.set('page', { body: `${c.get('page').body}\n\nAbsatz ${i}` })
+    c.lose = true
+    await assert.rejects(c.team.run(), /abgebrochen/)
+    c.start() // Nexora wurde sogar neu gestartet
+    if (i) c.set('page', { body: c.get('page').body.replace(`Absatz ${i}`, `Absatz ${i} weiter`) })
+    await equal()
+  }
+  assert.equal(anna.get('page').body, 'Text eins\n\nAbsatz 0\n\nAbsatz 1 weiter\n\nAbsatz 2 weiter')
+})
+
+test('Derselbe Text auf zwei PCs eingefügt steht nur einmal da', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  for (const c of [anna, ben]) c.set('page', { body: 'Text eins\n\nDer gleiche Absatz' })
+  await equal()
+  assert.equal(anna.get('page').body, 'Text eins\n\nDer gleiche Absatz')
+})
+
+test('Zur freien Seite und zurück: kein Durcheinander, gleichzeitige Änderung kommt daneben', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  anna.set('page', { body: 'Text eins zwei' })
+  await equal()
+  anna.set('page', { body: `${FREE}frei` })
+  ben.set('page', { body: 'Text eins zwei drei' })
+  await anna.sync()
+  await equal()
+  assert.equal(ben.get('page').body, `${FREE}frei`)
+  assert.deepEqual(anna.all("title LIKE '%Fassung von Ben%'").map((n) => n.body), ['Text eins zwei drei'])
+  ben.set('page', { body: 'wieder normal' })
+  await equal()
+  anna.set('page', { body: 'wieder normal, Anna' })
+  ben.set('page', { body: 'Ben: wieder normal' })
+  await equal()
+  assert.equal(anna.get('page').body, 'Ben: wieder normal, Anna')
+})
+
+test('Alter Server oder alte App: der Abgleich ruht mit verständlicher Meldung, es geht nichts verloren', async (t) => {
+  const { anna, ben } = await setup(t)
+  for (const [sync, text] of [[undefined, /Team-Server ist zu alt/], [3, /Nexora-Version ist zu alt/]]) {
+    const old = createTeamSync({ sql: ben.sql, files: ben.files, texts, api: async () => ({ sync, serverId: 'x', me: { id: 'ben' }, notebooks: [], missing: { [NB]: 'ended' } }) })
+    await assert.rejects(old.run(), text)
+  }
+  assert.equal(ben.get('page').body, 'Text eins')
+  await anna.sync()
 })

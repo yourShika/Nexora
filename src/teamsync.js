@@ -1,12 +1,16 @@
 // Abgleich der Team-Notizbücher. Vergleicht jeden Eintrag mit seinem zuletzt abgeglichenen Stand (team_nodes, Migration 012).
 // So kommt jede Änderung an, egal ob sie aus dem Editor, über MCP oder von einer Aufgabe stammt, und offline geht nichts verloren.
 // Grundregeln:
-// - Felder werden einzeln zusammengeführt. Haben zwei denselben Text geändert, bleibt die Server-Fassung und die eigene kommt als Seite daneben.
+// - Felder werden einzeln zusammengeführt, Text von Seiten und Listenpunkten ebenfalls (teamtext.js). Nur wo das nicht geht
+//   (freie Seiten, sehr lange Seiten, unbekannter Ausgangsstand), bleibt die Server-Fassung und die eigene kommt als Seite daneben.
 // - Auf dem Server Entferntes landet hier nur im Papierkorb. Wurde es hier geändert, kommt es zurück.
 // - Die lokale Kopie verschwindet nur, wenn der Server "kein Zugriff" oder "beendet" meldet, nie bei Fehlern oder einem fremden Server.
 // - Geschrieben wird nur, wenn der Wert seit dem Lesen gleich geblieben ist (sonst beim nächsten Lauf), denn nebenbei wird getippt.
 // Ohne Tauri, damit die Tests zwei PCs gegen den echten Server laufen lassen können (teamsync.test.js).
 import { isFree, searchText } from './free.js'
+import { canShare, fromB64, textStore, toB64 } from './teamtext.js'
+
+export const SYNC = 2 // muss zum Server passen (server/notebooks.js)
 
 const PLAIN = ['parent_id', 'title', 'icon', 'color', 'cover', 'locked', 'template', 'sort', 'deleted_at']
 // Ort, Reihenfolge und Papierkorb des Notizbuchs selbst bestimmt jede Person bei sich
@@ -68,8 +72,10 @@ async function entryId(a) {
 
 // sql: { select(text, args), execute(text, args) → { rowsAffected } } mit $1, $2, …
 // api(method, path, body) → JSON; wirft bei Fehlern des Servers Error mit status und code, ohne Verbindung ohne status
+// texts: createTexts() aus teamtext.js
 // files: { stat(path, known), upload(id, path, base), download(id, path, hash, replace), copy(from, to), remove(path) }
-export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }) {
+export function createTeamSync({ sql, api, files, texts, device = crypto.randomUUID() }) {
+  const store = textStore(sql)
   const rejected = new Map() // Änderungen, die der Server ablehnt: "Notizbuch/Eintrag" → { key, title, message }; erst nach der nächsten Änderung neu versuchen
   const sent = new Map() // "Notizbuch/Eintrag" → Text, dessen Antwort noch fehlt: kommt er zurück, ist er kein fremder
   const fileState = new Map() // Notizbuch → { key, at, problems }
@@ -171,6 +177,7 @@ export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }
           report.touched.add(r.id)
         }
         await sql.execute('UPDATE team_nodes SET gone = 1 WHERE notebook_id = $1 AND id = $2', [nb.id, r.id])
+        await store.drop(nb.id, r.id)
         continue
       }
 
@@ -183,6 +190,8 @@ export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }
         if (isRoot) sort = ((await sql.select('SELECT MAX(sort) AS m FROM nodes WHERE parent_id IS NULL'))[0].m ?? 0) + 1
         // Gibt es den Ort hier nicht (mehr), kommt der Eintrag direkt ins Notizbuch; der neue Ort wird danach übertragen
         await insertNode(row, isRoot ? { parent_id: null, sort, deleted_at: null } : { parent_id: inTree.has(r.parent_id) ? r.parent_id : nb.id })
+        await store.drop(nb.id, r.id)
+        await saveRemoteText(nb, r, row.body, null)
         inTree.add(r.id)
         await bringBackActivity(nb.id, r.id)
         await done()
@@ -226,7 +235,12 @@ export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }
         }
       }
       let copy = null
-      if (local.body !== r.body && !isRoot) {
+      let text = null // gemeinsamer Text: wird nach den übrigen Feldern zusammen mit body gespeichert
+      const own = isRoot ? null : await store.get(nb.id, r.id)
+      if (r.text && !isRoot) {
+        text = await mergeText(nb, r, local, known, own, takeAll)
+        if (text.copy) copy = await conflictPage(nb, { ...local, ...next }, text.copy, me)
+      } else if (local.body !== r.body && !isRoot) {
         const changedHere = !known || local.body !== known.body
         const changedThere = sent.get(`${nb.id}/${r.id}`) !== r.body && (!known || known.notebook_id !== nb.id || known.body_rev !== r.bodyRev)
         if (!changedHere || changedThere) next.body = r.body
@@ -238,15 +252,62 @@ export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }
         blocked = true
         continue
       }
+      if (text?.save && !(await text.save())) {
+        if (copy) await sql.execute('DELETE FROM nodes WHERE id = $1', [copy])
+        blocked = true
+        continue
+      }
+      // Kein gemeinsamer Text mehr (z. B. jetzt eine freie Seite). Hat der Server nur noch keinen, bleibt der eigene
+      if (own && !r.text && 'body' in next) await store.drop(nb.id, r.id)
+      if (takeAll && !here) inTree = await treeIds(nb.id)
       if (copy) {
         inTree.add(copy)
         report.conflicts.push({ id: r.id, copy, title: local.title })
       }
-      if (takeAll && !here) inTree = await treeIds(nb.id)
-      if (changed) report.touched.add(r.id)
+      if (changed || text?.changed) report.touched.add(r.id)
       await done()
     }
     return !blocked
+  }
+
+  // Stand vom Server übernehmen. Wer nur liest, bekommt genau dessen Markdown; passt es noch nicht zum Text, kommt er später
+  function saveRemoteText(nb, r, expect, old, state = r.text && fromB64(r.text.state)) {
+    if (!r.text || (nb.level === 'read' && !r.text.current)) return store.drop(nb.id, r.id)
+    const body = r.text.current ? r.body : texts.body(state)
+    return store.save(nb.id, r.id, expect, old, { seed: r.text.seed, state, server: texts.sv(state), seq: r.text.seq, body })
+  }
+
+  // Text vom Server mit dem hiesigen zusammenführen. Gibt zurück, was zu tun ist:
+  // save() schreibt Text und body zusammen, copy ist eine eigene Fassung, die sich nicht zusammenführen ließ
+  async function mergeText(nb, r, local, known, own, takeAll) {
+    const remote = fromB64(r.text.state)
+    const take = { changed: local.body !== r.body, save: async () => (nb.level === 'read' ? (await changeNode(local, { body: r.body })) && saveRemoteText(nb, r, r.body, own, remote).then(() => true) : saveRemoteText(nb, r, local.body, own, remote)) }
+    if (takeAll || nb.level === 'read') return take
+    const mine = own?.seed === r.text.seed ? own : null
+    const outside = mine ? local.body !== mine.body : !known || local.body !== known.body
+    const keep = local.body.trim() && local.body !== r.body ? local.body : null
+    if (isFree(local.body)) return { ...take, copy: keep }
+    if (mine && mine.seq >= r.text.seq) {
+      // Dieser Text ist hier schon bekannt oder sogar neuer; Eigenes überträgt gleich pushAll
+      if (outside || mine.dirty || mine.seq > r.text.seq || !r.text.current || local.body === r.body) return {}
+      return take
+    }
+    if ((!outside && !mine?.dirty) || (local.body === r.body && r.text.current)) return take
+    // Eigene Änderungen auf denselben Ausgangsstand beziehen, erst dann lassen sie sich zusammenführen
+    let state = mine?.state
+    try {
+      if (!mine && known) {
+        const start = await texts.seed(known.body)
+        if (start.seed === r.text.seed) state = start.state
+      }
+      if (state && outside) state = texts.edit(state, local.body)
+    } catch {
+      state = null // dieses Markdown kann der Editor nicht lesen
+    }
+    if (!state) return { ...take, copy: keep }
+    const merged = texts.merge(state, remote)
+    const body = texts.body(merged)
+    return { changed: body !== local.body, save: () => store.save(nb.id, r.id, local.body, own, { seed: r.text.seed, state: merged, server: texts.sv(remote), seq: r.text.seq, body, dirty: 1 }) }
   }
 
   async function isBelow(id, above) {
@@ -298,6 +359,8 @@ export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }
         // Server aus einer älteren Sicherung: ohne gemerkten Stand neu zusammenführen. Fehlendes wird wieder hochgeladen,
         // unterschiedliche Texte kommen als Seite daneben
         for (const t of ['team_nodes', 'team_activity', 'team_files']) await sql.execute(`DELETE FROM ${t} WHERE notebook_id = $1`, [nb.id])
+        // Gemeinsame Texte bleiben: was dem Server fehlt, bekommt er wieder
+        await sql.execute("UPDATE team_texts SET seq = 0, server = '', dirty = 1, token = token || '+' WHERE notebook_id = $1", [nb.id])
         await setNotebook(nb.id, { cursor: '0' })
         report.rebuilt = true
         return pullAll({ ...nb, cursor: '0' }, me, report)
@@ -365,9 +428,35 @@ export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }
     return { add, remove }
   }
 
-  async function pushed(nb, item, result) {
+  // Aus einer Textänderung eine Änderung am gemeinsamen Text machen. Sie wird zuerst hier gespeichert: geht die Antwort verloren,
+  // wird genau dieselbe noch einmal gesendet, sonst stünde der Text doppelt da. false: gerade anders geworden, nächster Lauf
+  async function withText(nb, item) {
     const { row, base, op } = item
-    if (op.gone) return sql.execute('UPDATE team_nodes SET gone = 1 WHERE notebook_id = $1 AND id = $2', [nb.id, op.id])
+    if (op.body === undefined || row.id === nb.id) return true
+    let own = await store.get(nb.id, row.id)
+    if (!canShare(row.kind, own ? row.body.slice(0, 100) : row.body)) return true
+    if (!own) {
+      if (!base || base.gone || !base.body_rev || !canShare(row.kind, base.body)) return true // neu: erst einmal einfacher Text
+      let start
+      try {
+        start = await texts.seed(base.body)
+        own = await store.save(nb.id, row.id, row.body, null, { seed: start.seed, state: texts.edit(start.state, row.body), body: row.body, dirty: 1 })
+      } catch {
+        return true // dieses Markdown kann der Editor nicht lesen: einfacher Abgleich
+      }
+    } else if (own.body !== row.body) own = await store.save(nb.id, row.id, row.body, own, { ...own, state: texts.edit(own.state, row.body), body: row.body, dirty: 1 })
+    if (!own) return false
+    item.text = own
+    op.text = { seed: own.seed, seq: own.seq, update: toB64(texts.diff(own.state, own.server)), sv: toB64(texts.sv(own.state)) }
+    return true
+  }
+
+  async function pushed(nb, item, result, report) {
+    const { row, base, op } = item
+    if (op.gone) {
+      await sql.execute('UPDATE team_nodes SET gone = 1 WHERE notebook_id = $1 AND id = $2', [nb.id, op.id])
+      return store.drop(nb.id, op.id)
+    }
     const next = { ...row }
     if (result.reset) {
       const wanted = {}
@@ -379,7 +468,15 @@ export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }
     }
     // Nur ein übernommener Text gehört zu seiner neuen Nummer. Sonst kennt dieser PC den Text dazu noch nicht:
     // der nächste Abruf bringt die fremde Fassung und legt bei einem Konflikt die eigene daneben
-    const took = op.body !== undefined && !result.conflict
+    const took = op.body !== undefined && !result.conflict && result.text?.current !== false
+    if (result.conflict || (took && !op.text)) await store.drop(nb.id, op.id)
+    else if (result.text) {
+      // Fehlte hier etwas, steht jetzt beides im Text; das Markdown dazu überträgt der nächste Durchgang
+      const state = result.text.update ? texts.merge(item.text.state, fromB64(result.text.update)) : item.text.state
+      const body = result.text.update ? texts.body(state) : row.body
+      await store.save(nb.id, op.id, row.body, item.text, { ...item.text, state, server: texts.sv(state), seq: result.text.seq, body, dirty: 0 })
+      if (body !== row.body) report.touched.add(op.id)
+    }
     if (!took) next.body = base?.body ?? ''
     await saveBase(nb.id, op.id, next, { bodyRev: took ? result.bodyRev : (base?.body_rev ?? 0) })
   }
@@ -387,13 +484,13 @@ export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }
   async function send(nb, items, report) {
     try {
       for (const { op } of items) if (op.body !== undefined) sent.set(`${nb.id}/${op.id}`, op.body)
-      const { results } = await api('POST', `${at(nb.id)}/changes`, { device, ops: items.map((x) => x.op) })
+      const { results } = await api('POST', `${at(nb.id)}/changes`, { sync: SYNC, device, ops: items.map((x) => x.op) })
       for (const [i, item] of items.entries()) {
-        await pushed(nb, item, results[i])
+        await pushed(nb, item, results[i], report)
         sent.delete(`${nb.id}/${item.op.id}`)
       }
       report.sent += items.length
-      if (results.some((r) => r.conflict || r.reset)) report.again = true
+      if (results.some((r) => r.conflict || r.reset || r.text?.current === false)) report.again = true
     } catch (e) {
       // Eine ungültige Änderung darf die anderen nicht aufhalten: halbieren, bis sie allein übrig ist
       if (e.status !== 400 && e.status !== 413) throw e
@@ -404,13 +501,19 @@ export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }
         await send(nb, items.slice(half), report)
       } else {
         const { row, base, op } = items[0]
-        rejected.set(`${nb.id}/${op.id}`, { key: canon(op), title: (row ?? base).title, message: e.message })
+        rejected.set(`${nb.id}/${op.id}`, { key: items[0].key, title: (row ?? base).title, message: e.message })
       }
     }
   }
 
   async function pushAll(nb, report) {
-    const items = (await differences(nb)).filter((x) => rejected.get(`${nb.id}/${x.op.id}`)?.key !== canon(x.op))
+    const items = []
+    for (const x of await differences(nb)) {
+      x.key = canon(x.op)
+      if (rejected.get(`${nb.id}/${x.op.id}`)?.key === x.key) continue
+      if (x.row && !(await withText(nb, x))) report.again = true
+      else items.push(x)
+    }
     for (const x of items) rejected.delete(`${nb.id}/${x.op.id}`)
     let batch = []
     let bytes = 0
@@ -429,7 +532,7 @@ export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }
     for (let i = 0; i < 100; i++) {
       const { add, remove } = await activityChanges(nb)
       if (!add.length && !remove.length) break
-      const { kept } = await api('POST', `${at(nb.id)}/changes`, { device, add: add.map(({ author, ...a }) => a), remove: remove.map((a) => a.id) })
+      const { kept } = await api('POST', `${at(nb.id)}/changes`, { sync: SYNC, device, add: add.map(({ author, ...a }) => a), remove: remove.map((a) => a.id) })
       for (const a of add) await sql.execute('INSERT OR REPLACE INTO team_activity (notebook_id, id, node_id, kind, created_at, text, author) VALUES ($1, $2, $3, $4, $5, $6, $7)', [nb.id, a.id, a.node_id, a.kind, a.created_at, a.text, a.author])
       for (const a of remove) {
         // Fremde Kommentare entfernt nur, wer verwalten darf: sonst wieder einsetzen
@@ -540,7 +643,7 @@ export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }
   }
 
   async function forget(id) {
-    for (const t of ['team_nodes', 'team_activity', 'team_files']) await sql.execute(`DELETE FROM ${t} WHERE notebook_id = $1`, [id])
+    for (const t of ['team_nodes', 'team_activity', 'team_files', 'team_texts']) await sql.execute(`DELETE FROM ${t} WHERE notebook_id = $1`, [id])
     await sql.execute('DELETE FROM team_notebooks WHERE id = $1', [id])
     fileState.delete(id)
     for (const k of rejected.keys()) if (k.startsWith(`${id}/`)) rejected.delete(k)
@@ -594,6 +697,7 @@ export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }
         if (!isRoot) for (const f of JSON_FIELDS) next[f] = JSON.stringify({ ...parse(base[f]), ...pickLocal(parse(node[f])) })
         if ('parent_id' in next && (!(await getNode(next.parent_id)) || (await isBelow(next.parent_id, node.id)))) next.parent_id = nb.id
         await changeNode(await getNode(node.id), next) // rescue kann den Ort schon geändert haben
+        if (next.body !== node.body) await store.drop(nb.id, node.id)
         report.touched.add(node.id)
       }
       // Was hier neu war, ist jetzt im privaten Notizbuch; übrig sind kopierte Listenpunkte und Neues im Papierkorb
@@ -615,7 +719,7 @@ export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }
     if (root?.deleted_at) return setNotebook(nb.id, { problem: 'trashed' }) // ruht, bis es wiederhergestellt ist
     if (!root && nb.cursor !== '0') {
       // Hier endgültig gelöscht: frisch holen statt auf dem Server löschen
-      for (const t of ['team_nodes', 'team_activity', 'team_files']) await sql.execute(`DELETE FROM ${t} WHERE notebook_id = $1`, [nb.id])
+      for (const t of ['team_nodes', 'team_activity', 'team_files', 'team_texts']) await sql.execute(`DELETE FROM ${t} WHERE notebook_id = $1`, [nb.id])
       await setNotebook(nb.id, { cursor: '0' })
       nb = { ...nb, cursor: '0' }
     }
@@ -632,6 +736,7 @@ export function createTeamSync({ sql, api, files, device = crypto.randomUUID() }
     const report = { touched: new Set(), conflicts: [], added: [], removed: [], reverted: [], problems: [], skipped: 0, sent: 0, activity: false, files: false, again: false, rebuilt: false, changed: false }
     const mine = await notebooks()
     const st = await api('POST', '/api/notebooks/status', { known: mine.map((n) => n.id) })
+    if (st.sync !== SYNC) throw new Error((st.sync ?? 1) < SYNC ? 'Der Team-Server ist zu alt. Bitte aktualisiere ihn auf mindestens 0.58.0.' : 'Diese Nexora-Version ist zu alt für den Team-Server. Bitte aktualisiere Nexora auf diesem PC.')
     const remote = new Map(st.notebooks.map((n) => [n.id, n]))
 
     for (const nb of mine) {

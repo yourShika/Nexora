@@ -7,6 +7,7 @@ import Audit from './Audit.jsx'
 import { login, logout, SignedOut, startAuth } from './auth.js'
 import Notebooks from './Notebooks.jsx'
 import Settings from './Settings.jsx'
+import { signInError } from './signin.js'
 import { Button, CopyField, dateTime, Loading, Note, Page, ROLES } from './ui.jsx'
 import Users from './Users.jsx'
 
@@ -58,7 +59,7 @@ export default function App({ config }) {
         else if (account) enter()
         else setState({ view: 'login' })
       },
-      (e) => (console.error(e), setState({ view: 'login', error: 'Die Anmeldung bei Microsoft wurde abgebrochen oder ist fehlgeschlagen. Versuche es noch einmal.' })),
+      (e) => (console.error(e), setState({ view: 'login', error: signInError(e) })),
     )
   }, [config, enter])
 

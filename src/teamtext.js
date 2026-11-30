@@ -1,0 +1,139 @@
+// Gemeinsame Texte (Yjs): aus Markdown einen Text machen, Änderungen zusammenführen und wieder Markdown daraus machen.
+// Der Ausgangsstand entsteht auf jedem PC aus demselben Markdown Byte für Byte gleich (feste Herkunft START). Nur so lassen
+// sich Änderungen zusammenführen, die zwei PCs ohne Verbindung begonnen haben. Passt sein Prüfwert (seed) nicht, wird nicht
+// zusammengeführt, sonst stünde der Text doppelt da.
+// Ändern sich die Bausteine des Editors (Editor.jsx, extensions), SYNC in server/notebooks.js und teamsync.js erhöhen:
+// Yjs entfernt Bausteine, die eine ältere App nicht kennt.
+// Ohne Tauri und React, damit die Tests es mit dem echten Server prüfen können
+import * as Y from 'yjs'
+import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap'
+import { Fragment, Node } from '@tiptap/pm/model'
+import { diffLines } from './diff.js'
+import { isFree, searchText } from './free.js'
+
+export const FIELD = 'default' // wie in @tiptap/extension-collaboration
+export const REMOTE = 'remote' // Herkunft von Änderungen, die schon auf dem Server sind
+const START = 1
+const MAX = 400_000 // sehr lange Seiten bleiben beim einfachen Abgleich, sonst ruckelt das Tippen
+
+// Seiten und Listenpunkte mit fließendem Text; freie Seiten werden weiter nacheinander bearbeitet
+export const canShare = (kind, body) => ['page', 'row'].includes(kind) && !isFree(body) && body.length <= MAX
+
+export function toB64(bytes) {
+  let out = ''
+  for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(out)
+}
+export const fromB64 = (text) => Uint8Array.from(atob(text ?? ''), (c) => c.charCodeAt(0))
+
+const kids = (node) => Array.from({ length: node.childCount }, (_, i) => node.child(i))
+// Ist b die geänderte Fassung von a (und nicht etwas Neues an seiner Stelle)?
+function alike(a, b) {
+  if (a.type !== b.type) return false
+  if (!a.isTextblock) return a.childCount > 0 && kids(a).some((x) => kids(b).some((y) => x.eq(y) || (x.childCount < 4 && alike(x, y))))
+  const [x, y] = [a.textContent, b.textContent]
+  const max = Math.min(x.length, y.length)
+  let same = 0
+  while (same < max && x[same] === y[same]) same++
+  for (let i = 1; same < max && i <= max - same && x.at(-i) === y.at(-i); i++) same++
+  return same >= max * 0.7
+}
+
+// Zwischenstände von a nach b, die sich jeweils nur an einer Stelle unterscheiden. In einem Schritt würde updateYFragment
+// den Inhalt eines Absatzes in einen anderen schreiben; löscht den gleichzeitig jemand, wäre er mit weg
+// shortcut: innerhalb eines Absatzes gilt alles zwischen der ersten und letzten Änderung als ersetzt, wortweise lohnt erst bei Bedarf
+function* stages(a, b) {
+  if (a.eq(b)) return
+  if (a.isTextblock || a.isLeaf || a.type !== b.type || !a.childCount || !b.childCount) return yield b
+  const key = (n) => JSON.stringify(n.toJSON())
+  const list = kids(a)
+  const target = kids(b)
+  const hunks = []
+  let [i, j] = [0, 0]
+  let open = null
+  for (const part of diffLines(list.map(key).join('\n'), target.map(key).join('\n'))) {
+    if (part.type === 'same') ((open = null), i++, j++)
+    else {
+      if (!open) hunks.push((open = { at: i, old: 0, from: j, add: 0 }))
+      part.type === 'del' ? (open.old++, i++) : (open.add++, j++)
+    }
+  }
+  const step = () => a.type.create(a.attrs, Fragment.from(list), a.marks)
+  for (const h of hunks.reverse()) {
+    const next = target.slice(h.from, h.from + h.add)
+    if (h.old === h.add && next.every((n, k) => alike(list[h.at + k], n))) {
+      for (const [k, n] of next.entries()) for (const s of stages(list[h.at + k], n)) (list[h.at + k] = s), (yield step())
+    } else {
+      // Erst einfügen, dann löschen: so ist dazwischen nie etwas leer
+      if (next.length) (list.splice(h.at + h.old, 0, ...next), yield step())
+      if (h.old) (list.splice(h.at, h.old), yield step())
+    }
+  }
+  if (!a.sameMarkup(b)) yield b
+}
+
+// codec: { schema, parse(markdown) → JSON, serialize(JSON) → markdown } des Editors
+export function createTexts({ schema, parse, serialize }) {
+  const open = (...states) => {
+    const doc = new Y.Doc()
+    doc.transact(() => states.forEach((s) => s.length && Y.applyUpdate(doc, s)), REMOTE)
+    return doc
+  }
+  const root = (doc) => yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment(FIELD), schema)
+  const write = (doc, md, origin) =>
+    doc.transact(() => {
+      const target = Node.fromJSON(schema, parse(md))
+      const put = (node) => updateYFragment(doc, doc.getXmlFragment(FIELD), node, { mapping: new Map(), isOMark: new Map() })
+      if (doc.getXmlFragment(FIELD).length) for (const stage of stages(root(doc), target)) put(stage)
+      put(target)
+    }, origin)
+  const read = (doc) => serialize(root(doc).toJSON())
+  const state = (doc) => Y.encodeStateAsUpdate(doc)
+
+  return {
+    open, read, write, state,
+    async seed(md) {
+      const doc = new Y.Doc()
+      doc.clientID = START
+      write(doc, md)
+      const bytes = state(doc)
+      const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+      return { seed: [...hash].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join(''), state: bytes }
+    },
+    // Markdown, das außerhalb des gemeinsamen Textes geändert wurde, als kleinste Änderung übernehmen
+    edit(bytes, md) {
+      const doc = open(bytes)
+      write(doc, md)
+      return state(doc)
+    },
+    body: (bytes) => read(open(bytes)),
+    merge: (...states) => state(open(...states)),
+    sv: (bytes) => Y.encodeStateVectorFromUpdate(bytes),
+    diff: (bytes, sv) => (sv.length ? Y.diffUpdate(bytes, sv) : bytes),
+  }
+}
+
+// Gespeicherte Texte. save() schreibt nur, wenn seit dem Lesen weder der Text (old) noch nodes.body (expect) anders geworden ist.
+// nodes.body wechselt im selben Schritt mit (Trigger, Migration 013)
+export function textStore(sql) {
+  return {
+    async get(nb, node) {
+      const [row] = await sql.select('SELECT * FROM team_texts WHERE notebook_id = $1 AND node_id = $2', [nb, node])
+      return row ? { ...row, state: fromB64(row.state), server: fromB64(row.server) } : null
+    },
+    // Gibt den neuen Stand zurück oder null, wenn jemand schneller war
+    async save(nb, node, expect, old, values) {
+      const next = { seed: old?.seed, server: new Uint8Array(), seq: 0, dirty: 0, ...values, token: crypto.randomUUID() }
+      const { rowsAffected } = await sql.execute(
+        `INSERT INTO team_texts (notebook_id, node_id, seed, state, server, seq, body, plain, dirty, token)
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10
+         WHERE EXISTS (SELECT 1 FROM nodes WHERE id = $2 AND body = $11) AND COALESCE((SELECT token FROM team_texts WHERE notebook_id = $1 AND node_id = $2), '') = $12
+         ON CONFLICT (notebook_id, node_id) DO UPDATE SET seed = excluded.seed, state = excluded.state, server = excluded.server, seq = excluded.seq,
+           body = excluded.body, plain = excluded.plain, dirty = excluded.dirty, token = excluded.token`,
+        [nb, node, next.seed, toB64(next.state), toB64(next.server), next.seq, next.body, searchText(next.body), next.dirty ? 1 : 0, next.token, expect, old?.token ?? ''],
+      )
+      return rowsAffected ? next : null
+    },
+    drop: (nb, node) => sql.execute('DELETE FROM team_texts WHERE notebook_id = $1 AND node_id = $2', [nb, node]),
+  }
+}
