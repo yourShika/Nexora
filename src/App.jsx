@@ -661,7 +661,8 @@ export default function App() {
       reload()
       db.nodesChanged()
     }
-    if (r.touched.size) emit('team-touched', [...r.touched]).catch(() => {})
+    // r.texts: nur der Text ist anders, der Baum bleibt, wie er ist. Ihn neu zu laden ließ beim Mitschreiben alles stocken
+    if (r.touched.size || r.texts.size) emit('team-touched', [...r.touched, ...r.texts]).catch(() => {})
     if (r.activity) {
       refreshComments()
       emit('team-touched', []).catch(() => {})
@@ -691,6 +692,13 @@ export default function App() {
     addEventListener('focus', look)
     return () => removeEventListener('focus', look)
   }, [current, assigned.list, assigned.see])
+  // „Beenden“ im Tray-Menü: offene Seiten speichern vorher noch (lib.rs wartet kurz)
+  useEffect(() => {
+    const off = listen('quit', () => dispatchEvent(new Event('nexora-quit')))
+    return () => {
+      off.then((f) => f())
+    }
+  }, [])
   useEffect(() => {
     const off = listen('team-touched', (e) => {
       for (const id of e.payload) dispatchEvent(new CustomEvent('nexora-extern', { detail: id }))

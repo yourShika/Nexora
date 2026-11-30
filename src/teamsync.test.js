@@ -90,6 +90,7 @@ async function setup(t, cfg) {
     c.read = (path) => (existsSync(local(path)) ? readFileSync(local(path), 'utf8') : null)
     c.start = () => {
       c.team = createTeamSync({
+        quiet: c.quiet ?? 0,
         sql: c.sql, files: c.files, texts,
         api: async (method, path, body) => (await request(method, path, body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json(),
       })
@@ -1093,4 +1094,67 @@ test('Fremder Code: nach einer älteren Server-Sicherung wird im Zweifel gefragt
   assert.equal(await b.press('Get-Date -Format o'), null) // danach hat nur Ben geändert
   assert.equal((await b.check('row', { lang: 'powershell', code: 'x' })).unknown, true) // auch nie ausgeführte Seiten
   await anna.team.run()
+})
+
+test('Beim Weiterschreiben wartet das Markdown eines gemeinsamen Textes, Titel und andere Seiten nicht', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  anna.set('page', { body: 'Text eins zwei' })
+  await equal() // jetzt gibt es einen gemeinsamen Text
+  anna.quiet = 8000
+  anna.start()
+  const bodies = () => anna.requests.filter((r) => r.endsWith('/changes')).length
+  anna.set('page', { body: 'Text eins zwei drei' })
+  let before = bodies()
+  assert.equal((await anna.sync()).sent, 0)
+  assert.equal(bodies(), before)
+  assert.equal(await anna.pending(), 1) // nichts vergessen, es wartet nur
+  // Mit geändertem Titel geht beides, und Einträge ohne gemeinsamen Text warten nie
+  anna.set('page', { title: 'Neuer Titel' })
+  assert.equal((await anna.sync()).sent, 1)
+  anna.set('row', { body: 'Punkt, zum ersten Mal' })
+  assert.equal((await anna.sync()).sent, 1)
+  // Von Hand angestoßen wird alles übertragen
+  anna.set('page', { body: 'Text eins zwei drei vier' })
+  assert.equal((await anna.sync()).sent, 0)
+  assert.equal((await anna.team.run({ all: true })).sent, 1)
+  // Nach der Pause auch von selbst
+  anna.set('page', { body: 'Text eins zwei drei vier fünf' })
+  anna.sql.db.prepare("UPDATE nodes SET updated_at = ? WHERE id = 'page'").run(new Date(Date.now() - 9000).toISOString())
+  assert.equal((await anna.sync()).sent, 1)
+  await equal()
+  assert.equal(ben.get('page').body, 'Text eins zwei drei vier fünf')
+})
+
+test('Auch ohne Schreibpause wird das Markdown spätestens nach einer Minute übertragen', async (t) => {
+  const { anna, equal } = await setup(t)
+  anna.set('page', { body: 'Text eins zwei' })
+  await equal()
+  anna.quiet = 8000
+  anna.start()
+  const real = Date.now
+  t.after(() => (Date.now = real))
+  let sent = 0
+  for (let s = 0; s <= 130; s += 5) {
+    Date.now = () => real() + s * 1000
+    anna.set('page', { body: `Text eins zwei ${s}` })
+    anna.sql.db.prepare("UPDATE nodes SET updated_at = ? WHERE id = 'page'").run(new Date(Date.now()).toISOString())
+    sent += (await anna.sync()).sent
+  }
+  assert.equal(sent, 2)
+})
+
+test('Reine Textänderungen laden den Baum nicht neu, Titel und Punkte schon', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  anna.set('page', { body: 'Text eins zwei' })
+  await equal()
+  const get = async () => ((r) => [[...r.touched], [...r.texts]])(await ben.sync())
+  anna.set('page', { body: 'Text eins zwei drei' })
+  await anna.sync()
+  assert.deepEqual(await get(), [[], ['page']])
+  anna.set('page', { body: 'Text eins zwei drei vier', title: 'Anders' })
+  await anna.sync()
+  assert.deepEqual(await get(), [['page'], []])
+  anna.set('row', { body: '- [x] erledigt' })
+  await anna.sync()
+  assert.deepEqual(await get(), [['row'], []])
 })

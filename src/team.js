@@ -72,6 +72,7 @@ export function useTeam(main, onReport) {
     let running = null
     let queued = false
     let count = 0
+    let wantAll = false
     const show = async (error, problems) => {
       try {
         const books = await team.list()
@@ -92,7 +93,9 @@ export function useTeam(main, onReport) {
       let wait = 5000
       if (main) {
         try {
-          const r = await team.run()
+          const all = wantAll
+          wantAll = false
+          const r = await team.run({ all })
           problems = r.problems
           if (r.again) wait = 500
           if (alive) report.current(r)
@@ -107,7 +110,8 @@ export function useTeam(main, onReport) {
       return error
     }
     // Läuft schon einer, danach noch einer: sonst fehlt, was gerade erst geändert wurde
-    run.current = () => {
+    run.current = (all = false) => {
+      wantAll ||= all
       if (queued) return running
       queued = true
       const next = (running ?? Promise.resolve()).then(once)
@@ -126,7 +130,7 @@ export function useTeam(main, onReport) {
       soon = setTimeout(syncSoon, 400)
     }
     addEventListener('nexora-changed', changed)
-    const off = main ? [listen('team-now', now)] : []
+    const off = main ? [listen('team-now', (e) => run.current(!!e.payload?.all))] : []
     // Offene Anfrage: der Server antwortet, sobald sich für diese Person etwas ändert
     const watch = async () => {
       for (let tag = null; alive; ) {
@@ -151,7 +155,17 @@ export function useTeam(main, onReport) {
       for (const o of off) o.then((f) => f())
     }
   }, [main])
-  const sync = useCallback(() => run.current(), [])
+  // Von Hand angestoßen: alles übertragen. Ein Seitenfenster bittet das Hauptfenster darum und wartet, bis nichts mehr offen ist
+  const sync = useCallback(async () => {
+    if (main) return run.current(true)
+    await emit('team-now', { all: true }).catch(() => {})
+    for (let i = 0; i < 10; i++) {
+      await new Promise((r) => setTimeout(r, 500))
+      const left = await Promise.all((await team.list()).map((b) => team.pending(b.id)))
+      if (!left.some(Boolean)) break
+    }
+    return run.current()
+  }, [main])
   return { ...state, sync }
 }
 
@@ -285,10 +299,8 @@ export function useLive(ready, book, node, { before, onSave, onReload }) {
       const opened = failures.current > 3 ? null : await openLive({
         sql, api: team.api, texts, notebook, node, level,
         onInfo: (info) => set(info),
-        onSave: (md, changed) => {
-          if (changed) dispatchEvent(new Event('nexora-changed'))
-          if (alive) cb.current.onSave(md, changed)
-        },
+        // Die Änderung selbst ist schon unterwegs, darum hier kein eigener Abgleich
+        onSave: (md, changed) => alive && cb.current.onSave(md, changed),
         onEnd: (reason) => alive && (reason === 'update' ? set({ live: null }) : again()),
       })
       if (!alive) return opened?.close()

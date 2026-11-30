@@ -51,7 +51,7 @@ async function setup(t) {
       if (!res.ok) throw Object.assign(new Error(data.error), { status: res.status, code: data.code })
       return data
     }
-    c.team = createTeamSync({ sql: c.sql, api: c.api, texts, files: { stat: async () => null } })
+    c.team = createTeamSync({ quiet: 0, sql: c.sql, api: c.api, texts, files: { stat: async () => null } })
     c.sync = async () => {
       const r = await c.team.run()
       assert.deepEqual(r.problems, [])
@@ -112,7 +112,7 @@ test('Zwei schreiben gleichzeitig: beide sehen es fast sofort, danach ist übera
   // Neu hinzugekommen und wieder weg: wer die Seite nicht offen hat, bekommt den Text mit dem normalen Abgleich
   await b.close()
   a.type((md) => `${md}\n\nOhne Ben`)
-  await wait(600)
+  await wait(1400) // gespeichert wird nach einer Sekunde Pause
   await anna.sync()
   await ben.sync()
   assert.ok(ben.body().endsWith('Ohne Ben'))
@@ -234,7 +234,7 @@ test('Neue Seite sofort gemeinsam: auch bevor sie übertragen ist', async (t) =>
   anna.add('neu', 'page', NB, 'Neu')
   const a = await anna.open('edit', 'neu')
   a.type(() => 'Erster Satz')
-  await wait(600)
+  await wait(1400)
   await anna.sync()
   await ben.sync()
   assert.equal(ben.body('neu'), 'Erster Satz')
@@ -282,4 +282,82 @@ test('Was sich nicht verlustfrei gemeinsam bearbeiten lässt, bleibt beim einfac
   assert.deepEqual((await plain.run()).problems, [])
   await ben.sync()
   assert.equal(ben.body(), 'Einfach geändert')
+})
+
+// Lässt genau nach dem Lesen der Seite etwas anderes dazwischenkommen, so wie es beim Tippen zufällig passiert
+function between(c, action) {
+  const { select } = c.sql
+  let done = false
+  c.sql.select = async (text, args) => {
+    const rows = await select(text, args)
+    if (!done && /\bbody\b/.test(text) && /\bnodes\b/.test(text) && rows.length) {
+      done = true
+      action()
+      await wait(80)
+    }
+    return rows
+  }
+  return () => ((c.sql.select = select), done)
+}
+
+test('Wird genau während des Übernehmens gespeichert, geht nichts Getipptes verloren', async (t) => {
+  const { anna, ben, settle } = await setup(t)
+  const a = await anna.open()
+  a.type((md) => `${md}\n\nzuerst`)
+  await a.flush()
+  a.type((md) => `${md}\n\ngerade getippt`)
+  const reset = between(anna, () => a.flush())
+  await a.absorb()
+  assert.ok(reset(), 'nichts kam dazwischen')
+  assert.ok(a.text().includes('zuerst') && a.text().includes('gerade getippt'), a.text())
+  const body = await settle(anna, ben)
+  assert.ok(body.includes('zuerst') && body.includes('gerade getippt'), body)
+})
+
+test('Speichert ein zweites Fenster genau während des Übernehmens, nimmt das erste dessen Text nicht zurück', async (t) => {
+  const { anna, ben, settle } = await setup(t)
+  const [one, two] = [await anna.open(), await anna.open()]
+  two.type((md) => `${md}\n\nzuerst`)
+  await two.flush()
+  await until(() => one.text().includes('zuerst'))
+  await Promise.all([one.flush(), two.flush()])
+  two.type((md) => `${md}\n\ngerade getippt`)
+  const reset = between(anna, () => two.flush())
+  await one.absorb()
+  assert.ok(reset(), 'nichts kam dazwischen')
+  const body = await settle(anna, ben)
+  assert.ok(body.includes('zuerst') && body.includes('gerade getippt'), body)
+  assert.equal(body.split('gerade getippt').length, 2, body)
+})
+
+test('Eine Änderung von außen, die zwei Stellen zugleich übernehmen, steht nur einmal da', async (t) => {
+  const { anna, ben, settle } = await setup(t)
+  const a = await anna.open()
+  a.type((md) => `${md} Anna`)
+  await a.flush()
+  anna.set(`${anna.body()}\n\nvon außen`)
+  await Promise.all([a.absorb(), a.absorb(), a.flush()])
+  const body = await settle(anna, ben)
+  assert.equal(body.split('von außen').length, 2, body)
+})
+
+test('Beim Weitertippen wird selten gespeichert, in der Pause und beim Schließen aber sicher, die anderen sehen alles sofort', async (t) => {
+  const { anna, ben } = await setup(t)
+  const [a, b] = [await anna.open(), await ben.open()]
+  a.type((md) => `${md} Start`)
+  await a.flush()
+  await wait(1300)
+  let saves = 0
+  const { execute } = anna.sql
+  anna.sql.execute = (text, args) => ((saves += text.startsWith('INSERT INTO team_texts') ? 1 : 0), execute(text, args))
+  for (let i = 0; i < 40; i++) {
+    a.type((md) => `${md} w${i}`)
+    await wait(100)
+  }
+  assert.ok(saves >= 1 && saves <= 2, `${saves} mal gespeichert`) // vorher alle 0,4 s
+  await until(() => b.text().includes('w39'), 'Ben sieht alles')
+  await until(() => anna.body().includes('w39'), 'nach der Pause gespeichert')
+  a.type((md) => `${md} zuletzt`)
+  await a.close()
+  assert.ok(anna.body().endsWith('zuletzt'))
 })

@@ -284,7 +284,15 @@ pub fn run() {
                     "clip" => {
                         let _ = app.emit_to("main", "clipboard-to-inbox", ());
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        // Offene Seiten speichern erst nach einer kurzen Pause beim Tippen: vor dem Beenden noch Zeit dafür geben
+                        let _ = app.emit("quit", ());
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_millis(800));
+                            app.exit(0);
+                        });
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {

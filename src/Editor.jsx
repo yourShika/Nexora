@@ -235,7 +235,7 @@ const liveExtensions = ({ doc, awareness }) => [
 ]
 
 // Inhalt kommt und geht als Markdown, mit live (siehe livetext.js) aus dem gemeinsamen Text; ein Editor je Seite (key im Aufrufer).
-// onChange(markdown, eigene): eigene ist nur bei einer Eingabe der Person wahr, nicht bei Änderungen anderer oder Ergänzungen des Editors
+// onChange(markdown, eigene): markdown ist mit live null. eigene ist nur bei einer Eingabe der Person wahr, nicht bei Änderungen anderer oder Ergänzungen des Editors
 export default function Editor({ markdown, live, onChange, onReady, editable = true }) {
   const change = useRef(onChange)
   change.current = onChange
@@ -253,7 +253,8 @@ export default function Editor({ markdown, live, onChange, onReady, editable = t
   const editor = useEditor({
     extensions: all,
     ...(!live && { content: markdown, contentType: 'markdown' }),
-    onUpdate: ({ editor, transaction }) => change.current?.(editor.getMarkdown(), transaction.docChanged && !isChangeOrigin(transaction)), // ohne onChange: nur lesen (Lesemodus)
+    // Mit gemeinsamem Text ohne Markdown: bei jeder Taste die ganze Seite umzuwandeln bremst, er liefert es beim Speichern
+    onUpdate: ({ editor, transaction }) => change.current?.(live ? null : editor.getMarkdown(), transaction.docChanged && !isChangeOrigin(transaction)), // ohne onChange: nur lesen (Lesemodus)
     editorProps: {
       attributes: { spellcheck: 'false' }, // die Prüfung kommt aus writing.js, nicht vom WebView
       handlePaste: (view, event) => {
