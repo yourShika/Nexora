@@ -1,0 +1,26 @@
+@import "tailwindcss";
+@import "../../src/tokens.css";
+/* Auswahlliste aus der Desktop-App */
+@source "../../src/Select.jsx";
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+
+@layer base {
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  ::selection { background: color-mix(in srgb, var(--accent) 28%, transparent); }
+  button, a { transition: background-color 0.15s ease, color 0.15s ease; }
+  dialog { margin: auto; color: inherit; }
+  dialog::backdrop { background: rgb(10 20 22 / 0.45); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}

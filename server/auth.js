@@ -35,10 +35,13 @@ export async function verifyToken(token, { keyFor, tenant, clientId, scope = 'ac
   // 2 Minuten Spielraum für abweichende Uhren
   if (!(c.exp > now - 120) || (c.nbf && c.nbf > now + 120)) throw new Error('abgelaufen')
   if (!String(c.scp ?? '').split(' ').includes(scope)) throw new Error('Berechtigung fehlt')
+  if (!c.oid) throw new Error('Objekt-ID fehlt')
   return {
     id: c.oid,
     name: c.name ?? c.preferred_username ?? c.upn ?? 'Unbekannt',
     email: c.preferred_username ?? c.upn ?? c.email ?? null,
+    // Anmeldename für den Vergleich mit Einladungen, ohne das frei setzbare Feld email
+    login: c.preferred_username ?? c.upn ?? null,
     groups: Array.isArray(c.groups) ? c.groups : [],
   }
 }

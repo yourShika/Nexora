@@ -1,12 +1,8 @@
-# Nexora-Server für Arcane: diese Datei und .env (aus .env.example) ins Arcane-Projekt legen,
-# dann "Build & Deploy". Gebaut wird direkt aus dem GitHub-Repo.
+# Nexora-Server für Arcane: diese Datei und .env (aus .env.example) ins Arcane-Projekt legen und starten.
+# Das fertige Image kommt von GitHub, auf dem Host wird nichts gebaut
 services:
   nexora:
-    build:
-      context: https://github.com/yourShika/Nexora.git#main
-      dockerfile: server/Dockerfile
-    pull_policy: build
-    image: nexora-server:latest
+    image: ghcr.io/yourshika/nexora-server:${NEXORA_VERSION:-latest}
     restart: unless-stopped
     env_file: .env
     ports:

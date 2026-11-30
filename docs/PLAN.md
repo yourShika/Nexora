@@ -124,9 +124,10 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 - **0.53.0 (LOP-063):** Kalender mit Tag/Woche/Monat. calendar.js (`weekStart`, `rowSpan` = Punkt als 30 Minuten, `eventSpan` für Termine je Tag samt Mitternacht, `layoutDay` legt Überschneidungen in Spalten, `snap` auf Viertelstunden) mit calendar.test.js. Calendar.jsx: `MonthGrid` (wie bisher, Tageszahl öffnet den Tag), `TimeGrid` (eine Scrollfläche mit deckendem Sticky-Kopf aus Tagen und Ganztags-Zeile, 48 px je Stunde, öffnet auf 7 Uhr, Jetzt-Linie, Ziehen mit Uhrzeit, Doppelklick legt an), gemeinsame `RowChip`, `EventChip`, `AddInput`. Ansicht in localStorage `kalender-ansicht`, gilt für alle Kalender.
 - **0.54.0 (LOP-065):** Reiter in eigene Fenster. Tabs.jsx: `canWindow` erlaubt alles außer `settings` und `jobs`, `onDoubleClick` öffnet das Fenster. App.jsx: Fenster `seite-<Ansicht>` zeigen die Ansicht (Titel aus `VIEWS`, Pin in der Titelleiste für alles außer Seiten und Punkte), `restoreWindows` lässt Ansichten gelten. Nur das Hauptfenster liest Outlook: es sendet `termine` an alle, ein neues Fenster fragt mit `termine-bitte` nach; `bereich` folgt dem Hauptfenster. Dazu `show(…, newTab)` in tabs.js: ausdrücklich neuer Reiter (Menü, Mittelklick) auch bei schon offener Seite.
 - **0.55.0 (LOP-066):** Als Word/PDF speichern im Seitenmenü. Beide nutzen die Druckansicht aus Print.jsx (`mode` print/pdf/word, `target` aus dem Speichern-Dialog; Unterseiten-Frage `PrintAsk` je Modus). PDF: Rust `print_pdf` druckt über WebView2 `PrintToPdf` (webview2-com, A4, 16 mm Rand) ohne Dialog. Word: docx.js (npm `docx`, erst beim Export geladen) übersetzt das DOM der Druckansicht in Absätze, Listen (Nummerierung je Liste neu), Aufgaben, Tabellen, Code, Zitate und Bilder (bilder/ über `read_image`, SVG als PNG); Rust `save_docx` schreibt nur `.docx`. Dazu docx.test.js. Freie Seiten kommen als Text und Bilder in Lesereihenfolge.
+- **0.56.0 (Stufe 5, Schritt 2; Online 001, 002, 006, 005 für Benutzer):** Team-Server mit Weboberfläche und fertigem Image. Server aufgeteilt in `db.js` (nummerierte Migrationen, vorher Sicherung), `settings.js` (Standardwerte, Prüfung), `crypt.js`, `mail.js`, `backup.js`, `access.js` (Konten, Rollen, Einladungen), `static.js` (Oberfläche mit strenger CSP) und `app.js` (API). Oberfläche in `server/web` (MSAL mit ganzer Umleitung, ohne iframes), Farben in `src/tokens.css` gemeinsam mit der App, `Select.jsx` wiederverwendet. `server` ist ein npm-Workspace mit einer Lockdatei. Workflow `server-image.yml` testet, baut und startet das Image bei Änderungen am Server und lädt es nur bei einem Release hoch. 16 Server-Tests mit eigenen Schlüsseln und SMTP-Testempfänger (`testing.js`)
 - Offen in Stufe 4: OneNote zurückschreiben (nach Test des Lesens durch den Nutzer); Outlook-Termine in der Zeitleiste; bei Umstieg auf das neue Outlook auf Graph wechseln
 
-## Stufe 5 – Team (Plan, abgestimmt am 2026-10-29)
+## Stufe 5 – Team (Plan, abgestimmt am 2026-10-29, erweitert am 2026-11-30)
 
 ### Entscheidungen
 
@@ -136,11 +137,15 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 - **Offline:** Team-Bereiche auch offline lesen und bearbeiten. Text führt Yjs beim nächsten Kontakt automatisch zusammen (keine Konflikt-Kopien); bei LOP-Feldern gewinnt die letzte Änderung, der Verlauf zeigt wer
 - **Zuweisen:** Personenfeld = echte Kollegen aus Entra. Hinweis per Windows-Meldung von Nexora (sonst beim nächsten Start im Eingang); keine Mail, kein Teams
 - **Fremder Code:** wurde ein Codeblock seit deinem letzten Lauf von jemand anderem geändert, zeigt Nexora vor dem Ausführen wer und den Unterschied und fragt nach
-- **Server-Code:** Ordner `server/` im Nexora-Repo auf GitHub (keine Firmendaten, alles über `.env`); Arcane baut direkt von GitHub
+- **Server-Code:** Ordner `server/` im Nexora-Repo auf GitHub (keine Firmendaten, alles über `.env`). Seit 2026-11-30: GitHub Actions baut das Image, Arcane lädt es fertig (vorher baute Arcane selbst)
+- **Weboberfläche (2026-11-30):** verwalten und freigeben, keine Notizen im Browser; geschrieben wird in der Desktop-App
+- **Konten (2026-11-30):** nur Entra (auch Entra-Gäste), keine lokalen Passwörter
+- **Image (2026-11-30):** öffentlich unter `ghcr.io/yourshika/nexora-server`
+- **Reihenfolge (2026-11-30):** Verwaltung, dann Team-Notizbücher, dann gemeinsam schreiben
 
 ### Aufbau
 
-- **Nexora-Server:** ein Container wie das Intranet (Node 24, eingebautes SQLite, Express), Yjs-Abgleich über Hocuspocus (WebSocket), Daten im Volume `/data` (Datenbank, Yjs-Dokumente, Bilder, Anhänge), tägliche Sicherung. Hinter dem Nginx Proxy Manager, z. B. `https://nexora.firma.local`
+- **Nexora-Server:** ein Container wie das Intranet (Node 24, eingebautes HTTP und SQLite wie in 0.18.0, kein Express), Yjs-Abgleich über Hocuspocus (WebSocket), Daten im Volume `/data` (Datenbank, Yjs-Dokumente, Bilder, Anhänge), tägliche Sicherung. Hinter dem Nginx Proxy Manager, z. B. `https://nexora.firma.local`
 - **Anmeldung:** eigene Entra-App „Nexora“ (Desktop-App, Anmeldung einmal im Browser mit PKCE über `http://localhost`), Token im Windows-Anmeldespeicher; der Server prüft jedes Entra-Token und die Gruppen
 - **Rechte:** je Team-Notizbuch Lesen, Bearbeiten, Verwalten für Personen oder Entra-Gruppen (z. B. die IT-Gruppe); geprüft auf dem Server bei jedem Zugriff
 - **Abgleich:** Baum, Titel, Symbole und LOP-Felder über die Server-API mit Versionsnummer je Eintrag (UUID und `updated_at` gibt es seit Stufe 1); live über dieselbe Verbindung. Seiteninhalt als Yjs-Dokument; Nexora schreibt daneben weiter Markdown, damit Suche, Verlauf, Export, Sicherung und Texterkennung unverändert laufen
@@ -149,18 +154,62 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 ### Teilschritte (je ein Release)
 
 1. ✓ (0.18.0) **Server und Anmeldung:** Server-Grundgerüst mit Gesundheitsseite, Entra-Prüfung, Dockerfile und `compose.yaml`, Anleitung für Arcane; in Nexora „Mit Team-Server verbinden“ (Anmelden, angemeldet als …, Abmelden)
-2. **Team-Notizbücher:** neues Team-Notizbuch anlegen oder vorhandenes teilen, Rechte vergeben; Baum und LOP-Punkte abgleichen, live und offline mit Warteschlange
-3. **Gemeinsam schreiben:** normale Seiten gleichzeitig (Yjs, Cursor mit Namen und Farben), offline zusammenführen, Versionsverlauf mit Namen; freie Seiten „wird bearbeitet von X“
-4. **Bilder und Anhänge** in Team-Notizbüchern über den Server, lokal zwischengespeichert
-5. **Zuweisen:** Kollegen aus Entra im Personenfeld, zugewiesene Punkte in Heute und Eingang des Kollegen, Windows-Meldung, Verlauf mit Namen
-6. **Runbooks im Team:** Nachfrage mit Unterschied bei fremd geändertem Code
-7. Später: freie Seiten und Zeichnungen gleichzeitig; weitere Abteilungen
+2. ✓ (0.56.0) **Image und Verwaltung** (Online 001, 002, 006, dazu 005 für Benutzer): fertiges Image, Web-Anmeldung, Benutzer und Rollen, Einladungen per Mail, Zugang, Sicherung, Protokoll
+3. **Team-Notizbücher** (Online 003, 007, dazu 005 für Notizbücher): neues Team-Notizbuch anlegen oder vorhandenes teilen, Rechte vergeben (im Browser und in der App über dieselbe API); Baum und LOP-Punkte abgleichen, live und offline mit Warteschlange. Seitentext bis Schritt 4 nacheinander („wird bearbeitet von X“), Bilder und Anhänge nur lesbar, wenn Schritt 5 steht
+4. **Gemeinsam schreiben** (Online 004): normale Seiten gleichzeitig (Yjs, Cursor mit Namen und Farben), offline zusammenführen, Versionsverlauf mit Namen; freie Seiten „wird bearbeitet von X“
+5. **Bilder und Anhänge** in Team-Notizbüchern über den Server, lokal zwischengespeichert
+6. **Zuweisen:** Kollegen aus Entra im Personenfeld, zugewiesene Punkte in Heute und Eingang des Kollegen, Windows-Meldung, Verlauf mit Namen
+7. **Runbooks im Team:** Nachfrage mit Unterschied bei fremd geändertem Code
+8. Später: freie Seiten und Zeichnungen gleichzeitig; weitere Abteilungen
+
+### Weboberfläche (Entwurf vom 2026-11-30)
+
+**Gestaltung.** Verwaltungsoberfläche für IT-Admins und Notizbuch-Inhaber, ruhig und sachlich. Regler: Varianz 3, Bewegung 2, Dichte 6. Der Skill design-taste-frontend schließt Verwaltungsoberflächen und Echtzeit-Bearbeitung aus. Übernommen sind nur seine passenden Regeln: Kontrast AA, Beschriftung über dem Feld, Fehler darunter, Lade-, Leer- und Fehlerzustände, eine Akzentfarbe, einheitliche Radien, Hell und Dunkel, reduzierte Bewegung, keine Gedankenstriche in Oberflächentexten. Grundlage sind die Tokens aus `src/index.css` (Petrol, Geist, Phosphor), kein zweites Designsystem. Die Tokens liegen in einer gemeinsamen Datei, nicht als Kopie.
+
+**Seiten.** Jede Aufgabe hat genau einen Ort.
+
+| Seite | Wer | Inhalt |
+|---|---|---|
+| Anmelden | alle | Microsoft-Anmeldung, Fehler im Klartext |
+| Einladung annehmen | Eingeladene | wer einlädt, dann Anmeldung |
+| Mein Konto | alle | Name, Rolle, Server-Adresse zum Kopieren für die Desktop-App |
+| Notizbücher (Schritt 3) | alle | eigene und geteilte Notizbücher; Freigaben für Personen und Entra-Gruppen: Lesen, Bearbeiten, Verwalten |
+| Benutzer | Admin | Suche, Rolle, Status, sperren; Einladungen in derselben Liste (senden, erneut senden, zurückziehen, bestätigen) |
+| Einstellungen | Admin | Zugang, E-Mail (SMTP mit Testmail), Sicherung |
+| Protokoll | Admin | wer wann was geändert hat, mit Filter |
+
+Unter 768 px wird die Seitenleiste zum Menü, Zeilen stapeln sich. Riskante Schritte (sperren, Recht entziehen) nennen die Folge und fragen nach.
+
+### Server in Schritt 2
+
+- **Anmeldung im Browser:** Code-Ablauf mit PKCE über `@azure/msal-browser`, Entra-Plattform „Single-Page-Webanwendung“ mit der Adresse des Servers. Kein Client-Geheimnis. API und Desktop-App nutzen dieselbe Token-Prüfung (`auth.js`), keine Cookies. Strenge CSP, weil das Token im Browser liegt
+- **Rollen:** Administrator und Mitglied, Status aktiv oder gesperrt; der Server prüft bei jedem Aufruf. Der erste Admin kommt über `NEXORA_ADMIN_IDS` (Entra-Objekt-IDs, weil sich Mailadressen ändern können), weitere über die Oberfläche. Der letzte aktive Admin lässt sich nicht herabstufen oder sperren
+- **Zugang:** „Nur eingeladene Personen“ (Standard) oder „alle, die Entra zulässt“. Wer schon in der Tabelle `users` steht, bleibt beim Update aktiv
+- **Einladung:** zufälliger Einmal-Link, nur als Hash gespeichert, gültig 7 Tage (einstellbar), gebunden an die Objekt-ID beim Annehmen. Weicht das angemeldete Konto von der eingeladenen Adresse ab (Alias, Gast), muss ein Admin bestätigen. So reicht ein weitergeleiteter Link nicht aus
+- **SMTP:** Server, Port, Verschlüsselung, Benutzer, Passwort und Absender in der Oberfläche, Versand mit `nodemailer`. Passwort mit AES-256-GCM verschlüsselt, Schlüssel `NEXORA_SECRET_KEY` nur in der `.env`. Die API gibt das Passwort nie zurück, ein leeres Feld lässt es unverändert. Ohne SMTP lässt sich der Link kopieren
+- **Sicherung:** Uhrzeit, Aufbewahrung und an/aus in der Oberfläche; der Sicherungslauf liest die gespeicherten Werte. `VACUUM INTO` nach `/data/backups`, letzter Lauf und Fehler sichtbar
+- **Datenbank:** nummerierte Migrationen über `PRAGMA user_version`, vorher automatisch eine Sicherung
+- **Protokoll:** Rollen, Sperren, Einladungen und Einstellungen mit Person und Zeit, ohne Geheimnisse
+
+### Docker-Image
+
+- **Bau:** Workflow in `.github/workflows/`, läuft bei jedem Release-Tag `v*`: Tests, Bau der Weboberfläche, Image bauen, Container starten und `/health` prüfen, erst dann hochladen. Tags: Versionsnummer und `latest`, Plattform linux/amd64
+- **Dockerfile:** mehrstufig, im fertigen Image nur Server, Weboberfläche und Laufzeit-Pakete, läuft als Benutzer `node`, Daten nur in `/data`
+- **Arcane:** `compose.yaml` mit `image:` statt `build:`, Version über `NEXORA_VERSION` festlegbar. Portnummer, Volume und vorhandene Variablen bleiben gleich
+- **Neue Variablen:** `NEXORA_PUBLIC_URL` (für Links und Anmeldung), `NEXORA_ADMIN_IDS`, `NEXORA_SECRET_KEY`. Nur was vor dem ersten Start feststehen muss, steht in der `.env`; alles andere wird in der Oberfläche eingestellt
+
+### Fertig, wenn (Schritt 2)
+
+- Jede Einstellung: ändern, speichern, Seite neu laden, Container neu starten, Wert noch da und vom Server wirklich benutzt
+- Server-Tests für Rollen, Sperren, letzten Admin, Einladung (abgelaufen, benutzt, falsches Konto), SMTP gegen einen Test-Server, Sicherung und Migration vom Stand 0.18.0
+- Oberfläche in Hell, Dunkel und schmal geprüft, mit Tastatur bedienbar; das Image startet im Workflow
 
 ### Was du einrichten musst (Anleitung kommt mit Schritt 1)
 
-- Entra: App-Registrierung „Nexora“ (Plattform „Mobile und Desktop“, Umleitung `http://localhost`), eine API-Berechtigung für den Server, Gruppenansprüche im Token; Schritt für Schritt in `server/README.md`. Der Erneuerungs-Token liegt mit DPAPI verschlüsselt in einer Datei statt in der Windows-Anmeldeverwaltung (die erlaubt nur 2,5 KB je Eintrag)
+- Entra: App-Registrierung „Nexora“ (Plattform „Mobile und Desktop“, Umleitung `http://localhost`; ab Schritt 2 zusätzlich Plattform „Single-Page-Webanwendung“ mit der Server-Adresse), eine API-Berechtigung für den Server, Gruppenansprüche im Token; Schritt für Schritt in `server/README.md`. Der Erneuerungs-Token liegt mit DPAPI verschlüsselt in einer Datei statt in der Windows-Anmeldeverwaltung (die erlaubt nur 2,5 KB je Eintrag)
 - Server: DNS-Eintrag für den Server (z. B. `nexora.firma.local`), Proxy-Host im Nginx Proxy Manager mit WebSocket-Unterstützung, freier Port (vorher prüfen), Arcane-Projekt mit `compose.yaml` und `.env`
-- Prüfen, ob Arcane github.com erreicht (Firewall); sonst Spiegel im eigenen Git-Server
+- Prüfen, ob der Docker-Host `ghcr.io` und `pkg-containers.githubusercontent.com` erreicht (Firewall)
+- Das Paket `nexora-server` auf GitHub nach dem ersten Bau auf öffentlich prüfen und bei Bedarf umstellen
 
 ### Risiken und Hinweise
 
@@ -168,7 +217,7 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 - Tresor-Verweise zeigen auf den persönlichen Tresor: Kollegen sehen den Eintrag nur, wenn er in einer gemeinsamen Vaultwarden-Sammlung liegt
 - Outlook: aus Team-Listen gehen nur Punkte in den eigenen Kalender, die einem selbst zugewiesen sind (Vorschlag, noch zu bestätigen)
 - Der Server ist nur im Firmennetz erreichbar; unterwegs ohne VPN arbeitet Nexora offline weiter
-- Auf dem Dev-PC gibt es kein Docker: den Container-Build sehe ich erst auf eurem Server
+- Auf dem Dev-PC gibt es kein Docker: gebaut und gestartet wird das Image zuerst in GitHub Actions, auf dem eigenen Host zeigt es sich erst beim Einrichten
 
 ## Offen
 

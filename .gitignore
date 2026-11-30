@@ -6,3 +6,4 @@ installer/
 *.log
 server/.env
 server/data/
+server/public/

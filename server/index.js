@@ -1,16 +1,60 @@
-// Start im Container: Einstellungen aus der Umgebung (.env), Daten in DATA_DIR
+// Start im Container: nur was vor dem ersten Start feststehen muss, kommt aus der Umgebung (.env).
+// Alles andere stellen Admins in der Oberfläche ein
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { createServer, openDb } from './app.js'
+import { startBackups } from './backup.js'
 
-const { NEXORA_TENANT_ID: tenant, NEXORA_CLIENT_ID: clientId } = process.env
-if (!tenant || !clientId) {
-  console.error('NEXORA_TENANT_ID und NEXORA_CLIENT_ID fehlen (siehe server/README.md)')
+const env = process.env
+const stop = (message) => {
+  console.error(`${message} (siehe server/README.md)`)
   process.exit(1)
 }
-const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version
-const authority = process.env.NEXORA_AUTHORITY || `https://login.microsoftonline.com/${tenant}`
-const port = Number(process.env.PORT || 8080)
 
-createServer({ tenant, clientId, authority, version, db: openDb(process.env.DATA_DIR || './data') }).listen(port, () =>
-  console.log(`Nexora-Server ${version} auf Port ${port}`),
-)
+const { NEXORA_TENANT_ID: tenant, NEXORA_CLIENT_ID: clientId } = env
+if (!tenant || !clientId) stop('NEXORA_TENANT_ID und NEXORA_CLIENT_ID fehlen')
+
+let publicUrl
+if (env.NEXORA_PUBLIC_URL) {
+  const url = URL.parse(env.NEXORA_PUBLIC_URL)
+  const local = ['localhost', '127.0.0.1'].includes(url?.hostname)
+  if (!url || !(url.protocol === 'https:' || (local && url.protocol === 'http:')) || url.pathname !== '/') stop('NEXORA_PUBLIC_URL muss eine https://-Adresse ohne Unterordner sein')
+  publicUrl = url.origin
+}
+
+const adminIds = (env.NEXORA_ADMIN_IDS ?? '').split(/[\s,;]+/).filter(Boolean).map((id) => id.toLowerCase())
+const guid = /^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/
+if (!adminIds.every((id) => guid.test(id))) stop('NEXORA_ADMIN_IDS braucht Objekt-IDs aus Entra, keine Mailadressen')
+
+const secretKey = env.NEXORA_SECRET_KEY || undefined
+if (secretKey && secretKey.length < 32) stop('NEXORA_SECRET_KEY muss mindestens 32 Zeichen lang sein')
+
+for (const [value, text] of [
+  [publicUrl, 'NEXORA_PUBLIC_URL fehlt: es lassen sich keine Einladungen anlegen.'],
+  [adminIds.length, 'NEXORA_ADMIN_IDS fehlt: ohne aktiven Administrator ist die Verwaltung nicht erreichbar.'],
+  [secretKey, 'NEXORA_SECRET_KEY fehlt: ein SMTP-Passwort lässt sich nicht speichern.'],
+]) if (!value) console.warn(`Hinweis: ${text}`)
+
+const version = JSON.parse(readFileSync(new URL('../package.json', import.meta.url))).version
+const authority = env.NEXORA_AUTHORITY || `https://login.microsoftonline.com/${tenant}`
+const port = Number(env.PORT || 8080)
+const dataDir = env.DATA_DIR || './data'
+const publicDir = fileURLToPath(new URL('./public', import.meta.url))
+
+const db = openDb(dataDir)
+const stopBackups = startBackups(db, dataDir)
+const server = createServer({ tenant, clientId, authority, version, db, dataDir, publicUrl, adminIds, secretKey, publicDir })
+server.listen(port, () => console.log(`Nexora-Server ${version} auf Port ${port}`))
+
+// Container beenden: laufende Anfragen abschließen, Datenbank sauber schließen
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.once(signal, () => {
+    stopBackups()
+    server.close(() => {
+      db.close()
+      process.exit(0)
+    })
+    server.closeIdleConnections()
+    setTimeout(() => process.exit(0), 8000).unref()
+  })
+}

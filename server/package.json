@@ -1,8 +1,12 @@
 {
+  "name": "nexora-server",
   "private": true,
   "type": "module",
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning index.js",
     "test": "node --disable-warning=ExperimentalWarning --test"
+  },
+  "dependencies": {
+    "nodemailer": "^10.6.1"
   }
 }

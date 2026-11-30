@@ -4,6 +4,7 @@ import { getVersion } from '@tauri-apps/api/app'
 import { invoke } from '@tauri-apps/api/core'
 import { disable, enable, isEnabled } from '@tauri-apps/plugin-autostart'
 import { open } from '@tauri-apps/plugin-dialog'
+import { openUrl } from '@tauri-apps/plugin-opener'
 import { ArrowCircleUp, ArrowsClockwise, Bell, ChatCircle, ClockCounterClockwise, Database, EnvelopeSimple, FolderOpen, GearSix, Key, Keyboard, MagnifyingGlass, Microphone, Monitor, Moon, Palette, SlidersHorizontal, Sparkle, Sun, TerminalWindow, TextAa, Users, UsersThree, X } from '@phosphor-icons/react'
 import AiSettings from './AiSettings.jsx'
 import { SpeechSettings } from './Speech.jsx'
@@ -207,6 +208,7 @@ export function TeamSection() {
             Angemeldet als <strong>{user.name}</strong>
             {user.email ? ` (${user.email})` : ''} bei {status.server}
           </span>
+          <button onClick={() => openUrl(status.server).catch((e) => setError(String(e)))} className="rounded-md border border-line px-3 py-1.5 hover:bg-hover">Weboberfläche öffnen</button>
           <button onClick={logout} className="rounded-md border border-line px-3 py-1.5 hover:bg-hover">Abmelden</button>
         </div>
       ) : (
@@ -224,7 +226,7 @@ export function TeamSection() {
         </div>
       )}
       {busy && <p className="mt-2 text-sm text-muted" aria-live="polite">{busy}</p>}
-      {(error || status?.error) && <p className="mt-2 text-sm text-danger">{error || `Anmeldung abgelaufen oder Server nicht erreichbar: ${status.error}`}</p>}
+      {(error || status?.error) && <p className="mt-2 text-sm text-danger">{error || `Keine Verbindung zum Team-Server: ${status.error}`}</p>}
     </section>
   )
 }

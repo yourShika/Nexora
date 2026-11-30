@@ -1,63 +1,190 @@
-// Nexora-Server. Schritt 1: Gesundheit, Anmeldeangaben für die Desktop-App, Entra-Prüfung.
-// Ohne npm-Abhängigkeiten: node:http, node:sqlite, node:crypto
+// Nexora-Server: API für Desktop-App und Weboberfläche. Die Regeln stehen in access.js und settings.js
 import http from 'node:http'
-import { mkdirSync } from 'node:fs'
-import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import {
+  acceptInvitation, changeUser, confirmInvitation, createInvitation, enter, getInvitation, listInvitations, listUsers,
+  noteSent, previewInvitation, renewInvitation, revokeInvitation,
+} from './access.js'
 import { keyStore, verifyToken } from './auth.js'
+import { listBackups, runBackup } from './backup.js'
+import { audit, getSetting, tx } from './db.js'
+import { HttpError } from './errors.js'
+import { invitationMail, sendMail } from './mail.js'
+import { EMAIL, publicSmtp, read, save, smtpForSending } from './settings.js'
+import { staticFiles } from './static.js'
 
-export function openDb(dir) {
-  mkdirSync(dir, { recursive: true })
-  const db = new DatabaseSync(join(dir, 'nexora-server.db'))
-  db.exec(`PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS users (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT, groups TEXT NOT NULL DEFAULT '[]',
-      first_seen TEXT NOT NULL, last_seen TEXT NOT NULL)`)
-  return db
+export { openDb } from './db.js'
+
+const MAX_BODY = 64 * 1024
+const AUDIT_PAGE = 50
+
+async function readJson(req) {
+  if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Erwartet JSON')
+  const parts = []
+  let size = 0
+  for await (const part of req) {
+    size += part.length
+    if (size > MAX_BODY) throw new HttpError(413, 'Die Anfrage ist zu groß')
+    parts.push(part)
+  }
+  let body
+  try {
+    body = JSON.parse(Buffer.concat(parts).toString('utf8'))
+  } catch {
+    throw new HttpError(400, 'Das JSON ist ungültig')
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Erwartet ein JSON-Objekt')
+  return body
 }
 
-// cfg: tenant, clientId, authority, version, keyFor (Tests), db
+// cfg: tenant, clientId, authority, version, db, dataDir, publicUrl, adminIds, secretKey, publicDir, keyFor (Tests)
 export function createServer(cfg) {
+  const { db } = cfg
   const keyFor = cfg.keyFor ?? keyStore(`${cfg.authority}/discovery/v2.0/keys`)
-  const seen = cfg.db.prepare(`INSERT INTO users (id, name, email, groups, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET name = excluded.name, email = excluded.email, groups = excluded.groups, last_seen = excluded.last_seen`)
+  const web = cfg.publicDir ? staticFiles(cfg.publicDir, cfg.authority) : () => false
 
-  const send = (res, status, body) => {
+  const send = (res, status, body, headers = {}) => {
     res.writeHead(status, {
       'content-type': 'application/json; charset=utf-8',
       // Anmeldung nur über Bearer-Token, keine Cookies: jede Herkunft darf fragen
       'access-control-allow-origin': '*',
       'access-control-allow-headers': 'authorization, content-type',
       'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+      ...headers,
     })
-    res.end(JSON.stringify(body))
+    res.end(body === undefined ? undefined : JSON.stringify(body))
   }
 
-  async function user(req) {
+  // Nur die Anmeldung, noch ohne Zugang (zum Annehmen einer Einladung)
+  async function identity(req) {
     const token = /^Bearer (.+)$/i.exec(req.headers.authorization ?? '')?.[1]
-    const u = await verifyToken(token, { keyFor, tenant: cfg.tenant, clientId: cfg.clientId })
-    const stamp = new Date().toISOString()
-    seen.run(u.id, u.name, u.email, JSON.stringify(u.groups), stamp, stamp)
+    try {
+      return await verifyToken(token, { keyFor, tenant: cfg.tenant, clientId: cfg.clientId })
+    } catch (e) {
+      throw new HttpError(401, `Nicht angemeldet: ${e.message}`, { code: 'signed_out' })
+    }
+  }
+  const user = async (req) => enter(db, await identity(req), cfg.adminIds)
+  async function admin(req) {
+    const u = await user(req)
+    if (u.role !== 'admin') throw new HttpError(403, 'Das dürfen nur Administratoren.', { code: 'not_admin' })
     return u
   }
 
-  return http.createServer(async (req, res) => {
-    const path = new URL(req.url, 'http://x').pathname
+  // Der Link kommt nie aus der Anfrage (Host-Kopf), sonst ließe er sich auf fremde Server umbiegen.
+  // Das Token steht hinter # und taucht so in keinem Server- oder Proxy-Protokoll auf
+  const needUrl = () => {
+    if (!cfg.publicUrl) throw new HttpError(409, 'NEXORA_PUBLIC_URL fehlt in der .env. Ohne die Adresse des Servers gibt es keinen Einladungslink.')
+  }
+  async function deliver(actor, { id, token }) {
+    const link = `${cfg.publicUrl}/einladung#${token}`
+    let mailed = false
+    let mailError = null
     try {
-      if (req.method === 'OPTIONS') return send(res, 204, null)
-      if (path === '/health') return send(res, 200, { ok: true, version: cfg.version })
-      // Was die Desktop-App für die Anmeldung braucht; so steht in der App kein Mandant fest
-      if (path === '/api/config') return send(res, 200, { tenant: cfg.tenant, clientId: cfg.clientId, authority: cfg.authority, scope: `api://${cfg.clientId}/access_as_user` })
-      if (path === '/api/me') {
-        try {
-          return send(res, 200, await user(req))
-        } catch (e) {
-          return send(res, 401, { error: `Nicht angemeldet: ${e.message}` })
-        }
+      const smtp = smtpForSending(db, cfg.secretKey)
+      if (smtp) {
+        const i = getInvitation(db, id)
+        await sendMail(smtp, invitationMail({ to: i.email, inviter: actor.name, link, expires: i.expiresAt }))
+        noteSent(db, id)
+        mailed = true
       }
+    } catch (e) {
+      mailError = e.message
+      noteSent(db, id, e.message)
+    }
+    return { invitation: getInvitation(db, id), link, mailed, mailError }
+  }
+
+  const settings = () => ({
+    access: read(db, 'access'),
+    smtp: publicSmtp(db),
+    backup: read(db, 'backup'),
+    backupLast: getSetting(db, 'backup.last'),
+    backupCount: listBackups(cfg.dataDir).length,
+    timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    publicUrl: cfg.publicUrl ?? null,
+    hasSecretKey: !!cfg.secretKey,
+  })
+
+  function auditPage(query) {
+    const where = []
+    const args = []
+    const area = query.get('area')
+    if (['user', 'invite', 'settings', 'backup'].includes(area)) (where.push('action LIKE ?'), args.push(`${area}.%`))
+    const q = (query.get('q') ?? '').trim().slice(0, 100)
+    if (q) {
+      where.push("(actor LIKE ? ESCAPE '\\' OR target LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\')")
+      args.push(...Array(3).fill(`%${q.replace(/[\\%_]/g, '\\$&')}%`))
+    }
+    const before = Number(query.get('before'))
+    if (Number.isSafeInteger(before) && before > 0) (where.push('id < ?'), args.push(before))
+    const rows = db.prepare(`SELECT id, at, actor, action, target, detail FROM audit ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`).all(...args, AUDIT_PAGE + 1)
+    return { entries: rows.slice(0, AUDIT_PAGE), more: rows.length > AUDIT_PAGE }
+  }
+
+  // [Methode, Pfad, wer, Ablauf({ me, id, body, query })]; "wer" läuft vor allem anderen
+  const ID = '([\\w-]{1,100})'
+  const routes = [
+    ['GET', '/health', null, () => (db.prepare('SELECT 1').get(), { ok: true, version: cfg.version })],
+    // Was die Desktop-App und der Browser für die Anmeldung brauchen; so steht dort kein Mandant fest
+    ['GET', '/api/config', null, () => ({ tenant: cfg.tenant, clientId: cfg.clientId, authority: cfg.authority, scope: `api://${cfg.clientId}/access_as_user` })],
+    ['GET', '/api/me', user, ({ me }) => me],
+    ['POST', '/api/invitations/preview', null, ({ body }) => previewInvitation(db, body.token)],
+    ['POST', '/api/invitations/accept', identity, ({ me, body }) => acceptInvitation(db, me, body.token)],
+    ['GET', '/api/admin/users', admin, () => ({ users: listUsers(db), invitations: listInvitations(db) })],
+    ['PATCH', `/api/admin/users/${ID}`, admin, ({ me, id, body }) => changeUser(db, me, id, body)],
+    ['POST', '/api/admin/invitations', admin, ({ me, body }) => (needUrl(), deliver(me, createInvitation(db, me, body)))],
+    ['POST', `/api/admin/invitations/${ID}/resend`, admin, ({ me, id }) => (needUrl(), deliver(me, renewInvitation(db, me, id)))],
+    ['POST', `/api/admin/invitations/${ID}/confirm`, admin, ({ me, id }) => confirmInvitation(db, me, id)],
+    ['DELETE', `/api/admin/invitations/${ID}`, admin, ({ me, id }) => revokeInvitation(db, me, id)],
+    ['GET', '/api/admin/settings', admin, settings],
+    ['PUT', `/api/admin/settings/${ID}`, admin, ({ me, id, body }) => {
+      tx(db, () => {
+        const changed = save(db, id, body, cfg.secretKey)
+        if (changed.length) audit(db, me, `settings.${id}`, { access: 'Zugang', smtp: 'E-Mail', backup: 'Sicherung' }[id], `Geändert: ${changed.join(', ')}`)
+      })
+      return settings()
+    }],
+    ['POST', '/api/admin/mail-test', admin, async ({ me, body }) => {
+      const to = typeof body.to === 'string' ? body.to.trim() : ''
+      if (!EMAIL.test(to)) throw new HttpError(400, 'Bitte die markierten Felder prüfen.', { fields: { to: 'Bitte eine gültige E-Mail-Adresse angeben.' } })
+      try {
+        const smtp = smtpForSending(db, cfg.secretKey)
+        if (!smtp) throw new Error('Es ist noch kein Mailserver gespeichert.')
+        await sendMail(smtp, { to, subject: 'Testmail von Nexora', text: 'Der Mailversand des Nexora-Servers funktioniert.\n' })
+      } catch (e) {
+        throw new HttpError(502, e.message)
+      }
+      audit(db, me, 'settings.mailtest', to, 'Testmail verschickt')
+    }],
+    ['POST', '/api/admin/backup', admin, ({ me }) => {
+      const last = runBackup(db, cfg.dataDir, { actor: me })
+      if (!last.ok) throw new HttpError(500, `Die Sicherung ist fehlgeschlagen. ${last.error}`)
+      return settings()
+    }],
+    ['GET', '/api/admin/audit', admin, ({ query }) => auditPage(query)],
+  ].map(([method, path, guard, run]) => ({ method, match: new RegExp(`^${path}$`), guard, run }))
+
+  return http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://x')
+      const path = url.pathname
+      if (req.method === 'OPTIONS') return send(res, 204)
+      const here = routes.filter((r) => r.match.test(path))
+      const route = here.find((r) => r.method === req.method)
+      if (route) {
+        const me = route.guard && (await route.guard(req))
+        const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req) : {}
+        return send(res, 200, (await route.run({ me, id: route.match.exec(path)[1], body, query: url.searchParams })) ?? { ok: true })
+      }
+      if (here.length) return send(res, 405, { error: 'Das geht hier nicht' }, { allow: here.map((r) => r.method).join(', ') })
+      if (!path.startsWith('/api/') && web(req, res, path)) return
       send(res, 404, { error: 'Gibt es nicht' })
     } catch (e) {
-      send(res, 500, { error: e.message })
+      if (res.headersSent) return res.destroy()
+      if (e instanceof HttpError) return send(res, e.status, { error: e.message, ...e.extra }, e.status === 413 ? { connection: 'close' } : {})
+      console.error(req.method, req.url?.split('?')[0], e)
+      send(res, 500, { error: 'Auf dem Server ist ein Fehler aufgetreten. Details stehen in der Ausgabe des Containers.' })
     }
   })
 }

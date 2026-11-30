@@ -1,0 +1,103 @@
+# Baut und prüft das Image des Nexora-Servers. Hochgeladen wird es nur bei einem Release (tools/release.mjs)
+name: Server-Image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - server/**
+      - src/tokens.css
+      - src/Select.jsx
+      - package.json
+      - package-lock.json
+      - .dockerignore
+      - .github/workflows/server-image.yml
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: server-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/yourshika/nexora-server
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Version prüfen
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_EVENT_NAME" = release ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "Tag $GITHUB_REF_NAME passt nicht zur Version $version"
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Server testen
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npm test --workspace=nexora-server
+
+      - name: Image bauen
+        run: |
+          docker build --pull --platform linux/amd64 -f server/Dockerfile -t "$IMAGE:$VERSION" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=$VERSION" \
+            --label "org.opencontainers.image.title=Nexora-Server" .
+
+      # Nur ein Image, das wirklich startet, die Oberfläche ausliefert und einen Neustart übersteht
+      - name: Container starten und prüfen
+        run: |
+          trap 'docker logs nexora || true' ERR
+          docker run -d --name nexora -p 127.0.0.1:8092:8080 -v nexora-test:/data \
+            -e NEXORA_TENANT_ID=11111111-2222-3333-4444-555555555555 \
+            -e NEXORA_CLIENT_ID=99999999-8888-7777-6666-555555555555 "$IMAGE:$VERSION"
+          healthy() {
+            for i in $(seq 1 60); do
+              [ "$(docker inspect -f '{{.State.Health.Status}}' nexora)" = healthy ] && return 0
+              sleep 2
+            done
+            return 1
+          }
+          healthy
+          curl -fsS http://127.0.0.1:8092/health | grep -F "\"version\":\"$VERSION\""
+          curl -fsS http://127.0.0.1:8092/benutzer | grep -F '<div id="root">'
+          curl -fsS "http://127.0.0.1:8092$(curl -fsS http://127.0.0.1:8092/ | grep -o '/assets/[^"]*\.js' | head -1)" -o /dev/null
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8092/api/admin/users)" = 401
+          test "$(docker exec nexora id -u)" != 0
+          docker exec nexora test -f /data/nexora-server.db
+          docker exec nexora test ! -e /app/server/testing.js
+          docker restart nexora
+          healthy
+          docker rm -f nexora
+
+      - name: Image hochladen
+        if: github.event_name == 'release'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$VERSION"
+          if [ "$PRERELEASE" != true ]; then
+            docker tag "$IMAGE:$VERSION" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi
+          docker logout ghcr.io

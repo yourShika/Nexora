@@ -2,6 +2,16 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.56.0',
+    date: '2026-11-30',
+    title: 'Team-Server mit Weboberfläche',
+    items: [
+      '**Verwaltung im Browser:** Administratoren verwalten Benutzer und Rollen, laden Personen per Mail ein und stellen Zugang, E-Mail und Sicherung ein. Ein Protokoll zeigt, wer was geändert hat.',
+      '**Einfacher einzurichten:** Den Team-Server gibt es jetzt als fertiges Docker-Image. Die Anleitung steht in server/README.md.',
+      'Unter Einstellungen, Team-Server öffnet **Weboberfläche öffnen** die Verwaltung. Hat dein Konto keinen Zugang, nennt Nexora dort jetzt den Grund.',
+    ],
+  },
+  {
     version: '0.55.0',
     date: '2026-11-11',
     title: 'Als Word oder PDF speichern',

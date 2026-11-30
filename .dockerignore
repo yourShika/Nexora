@@ -1,0 +1,20 @@
+# Nur was der Server-Bau braucht (Erlaubnisliste), damit nichts Lokales ins Image gerät
+*
+!package.json
+!package-lock.json
+!src/
+src/*
+!src/tokens.css
+!src/Select.jsx
+!src-tauri/
+src-tauri/*
+!src-tauri/icons/
+src-tauri/icons/*
+!src-tauri/icons/icon.svg
+!server/
+server/.env
+server/data
+server/public
+server/node_modules
+server/*.test.js
+server/testing.js
