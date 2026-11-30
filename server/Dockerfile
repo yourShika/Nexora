@@ -8,7 +8,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 COPY server/package.json ./server/
 RUN npm ci --ignore-scripts --no-audit --no-fund
-COPY src/tokens.css src/Select.jsx ./src/
+COPY src/tokens.css src/Select.jsx src/Shares.jsx ./src/
 COPY src-tauri/icons/icon.svg ./src-tauri/icons/
 COPY server/web ./server/web
 RUN npm run build:web

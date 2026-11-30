@@ -27,6 +27,23 @@ function parse(row) {
   return row
 }
 
+// Für den Abgleich der Team-Notizbücher (team.js)
+export const sql = {
+  select: async (text, args = []) => (await db()).select(text, args),
+  execute: async (text, args = []) => (await db()).execute(text, args),
+}
+
+// Team-Notizbücher mit dem Recht „Lesen“: dort schreibt nur der Abgleich. Die Prüfung steckt in der Anweisung selbst,
+// damit sie für jeden Schreibweg gilt und keinen zusätzlichen Aufruf kostet
+const READ_ONLY = (p) => `EXISTS (SELECT 1 FROM team_notebooks WHERE level = 'read' AND id IN (
+  WITH RECURSIVE up(id) AS (SELECT ${p} UNION SELECT n.parent_id FROM nodes n JOIN up ON n.id = up.id) SELECT id FROM up))`
+async function denyReadOnly(c, ...ids) {
+  for (const id of ids) {
+    if (id && (await c.select(`SELECT 1 WHERE ${READ_ONLY('$1')}`, [id])).length) throw new Error('Dieses Team-Notizbuch ist für dich nur zum Lesen freigegeben.')
+  }
+}
+const OWN = new Set(['favorite', 'area']) // gehört jeder Person selbst
+
 export async function allNodes() {
   const rows = await (await db()).select(
     // Text nur bei Punkten, für den Fortschritt ihrer Checkliste; danach wieder weg
@@ -50,10 +67,12 @@ export async function create(kind, parentId, title = '', extra = {}) {
     id: crypto.randomUUID(), parent_id: parentId, kind, title, sort: Date.now(), favorite: 0,
     props: null, config: null, area: null, ...extra, created_at: stamp, updated_at: stamp, opened_at: null, deleted_at: null,
   }
-  await (await db()).execute(
-    'INSERT INTO nodes (id, parent_id, kind, title, props, config, sort, area, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)',
+  const c = await db()
+  const { rowsAffected } = await c.execute(
+    `INSERT INTO nodes (id, parent_id, kind, title, props, config, sort, area, created_at, updated_at) SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $9 WHERE NOT ${READ_ONLY('$2')}`,
     [node.id, node.parent_id, node.kind, node.title, encode('props', node.props), encode('config', node.config), node.sort, node.area, stamp],
   )
+  if (!rowsAffected) await denyReadOnly(c, parentId)
   changed()
   return node
 }
@@ -64,10 +83,16 @@ export async function update(id, fields) {
   const keys = Object.keys(fields).filter((k) => FIELDS.has(k))
   if (!keys.length) return
   const sets = keys.map((k, i) => `${k} = $${i + 1}`).join(', ')
-  await (await db()).execute(
-    `UPDATE nodes SET ${sets}, updated_at = $${keys.length + 1} WHERE id = $${keys.length + 2}`,
+  const c = await db()
+  const self = `$${keys.length + 2}`
+  // Reihenfolge der Notizbücher ist eigene Sache: dann zählt erst, was über dem Eintrag steht
+  const place = keys.every((k) => OWN.has(k) || k === 'sort' || (k === 'parent_id' && !fields.parent_id))
+  const guard = (keys.every((k) => OWN.has(k)) ? '' : ` AND NOT ${READ_ONLY(place ? `(SELECT parent_id FROM nodes WHERE id = ${self})` : self)}`) + (fields.parent_id ? ` AND NOT ${READ_ONLY(`$${keys.indexOf('parent_id') + 1}`)}` : '')
+  const { rowsAffected } = await c.execute(
+    `UPDATE nodes SET ${sets}, updated_at = $${keys.length + 1} WHERE id = ${self}${guard}`,
     [...keys.map((k) => encode(k, fields[k])), now(), id],
   )
+  if (!rowsAffected) await denyReadOnly(c, id, fields.parent_id)
   if (keys.some((k) => k !== 'body' && k !== 'plain')) changed()
 }
 
@@ -193,7 +218,7 @@ export async function vacuumInto(path) {
 
 // Verlauf eines Punkts, neueste zuerst
 export async function activity(id) {
-  return (await db()).select('SELECT id, kind, text, created_at FROM activity WHERE node_id = $1 ORDER BY created_at DESC, id DESC LIMIT 200', [id])
+  return (await db()).select('SELECT id, kind, text, created_at, author FROM activity WHERE node_id = $1 ORDER BY created_at DESC, id DESC LIMIT 200', [id])
 }
 
 // Änderung für den Verlauf einer Seite. merge { key, join(alterText) }: Folgeänderungen derselben Art binnen
@@ -201,8 +226,8 @@ export async function activity(id) {
 export async function addChange(id, text, merge) {
   const c = await db()
   if (merge) {
-    const [last] = await c.select("SELECT id, text, created_at FROM activity WHERE node_id = $1 AND kind = 'change' ORDER BY id DESC LIMIT 1", [id])
-    if (last?.text.startsWith(merge.key) && Date.now() - Date.parse(last.created_at) < 10 * 60e3) {
+    const [last] = await c.select("SELECT id, text, created_at, author FROM activity WHERE node_id = $1 AND kind = 'change' ORDER BY id DESC LIMIT 1", [id])
+    if (last && !last.author && last.text.startsWith(merge.key) && Date.now() - Date.parse(last.created_at) < 10 * 60e3) {
       const text = merge.join(last.text)
       // null: unterm Strich nichts geändert (z. B. umbenannt und wieder zurück), Eintrag fällt weg
       if (text === null) await c.execute('DELETE FROM activity WHERE id = $1', [last.id])
@@ -222,32 +247,36 @@ export const renamed = (id, from, to) => {
 // Kommentare je Punkt für die Listen: Anzahl und der neueste
 export async function commentSummary() {
   const rows = await (await db()).select(
-    "SELECT a.node_id, c.n, a.text, a.created_at FROM activity a JOIN (SELECT node_id, COUNT(*) AS n, MAX(id) AS last FROM activity WHERE kind = 'comment' GROUP BY node_id) c ON a.id = c.last",
+    // Der neueste nach Zeit: abgeglichene Kommentare anderer kommen auch nachträglich dazu (SQLite nimmt text aus der Zeile mit MAX)
+    "SELECT node_id, COUNT(*) AS n, text, MAX(created_at) AS created_at FROM activity WHERE kind = 'comment' GROUP BY node_id",
   )
   return new Map(rows.map((r) => [r.node_id, { count: r.n, text: r.text, at: r.created_at }]))
 }
 
 export async function addActivity(id, kind, text) {
+  if (kind === 'comment') await denyReadOnly(await db(), id)
   await (await db()).execute('INSERT INTO activity (node_id, kind, text) VALUES ($1, $2, $3)', [id, kind, text])
 }
 
 // Kommentar a ({ id, text, created_at }) am Punkt nodeId ändern oder löschen; die Spur steht im Verlauf
 export async function editComment(nodeId, a, text) {
   const c = await db()
+  await denyReadOnly(c, nodeId)
   await c.execute("UPDATE activity SET text = $1 WHERE id = $2 AND kind = 'comment'", [text, a.id])
   await c.execute("INSERT INTO activity (node_id, kind, text) VALUES ($1, 'change', $2)", [nodeId, commentTrace(a.text, text)])
 }
 // Gibt die ID der Spur zurück, damit Rückgängig sie wieder entfernt
 export async function deleteComment(nodeId, a) {
   const c = await db()
+  await denyReadOnly(c, nodeId)
   await c.execute("DELETE FROM activity WHERE id = $1 AND kind = 'comment'", [a.id])
   return (await c.execute("INSERT INTO activity (node_id, kind, text) VALUES ($1, 'change', $2)", [nodeId, commentTrace(a.text, null)])).lastInsertId
 }
-// Spur zuerst weg: sie kann die frei gewordene ID des Kommentars bekommen haben
 export async function restoreComment(nodeId, a, trace) {
   const c = await db()
   await c.execute("DELETE FROM activity WHERE id = $1 AND kind = 'change'", [trace])
-  await c.execute("INSERT INTO activity (id, node_id, kind, text, created_at) VALUES ($1, $2, 'comment', $3, $4)", [a.id, nodeId, a.text, a.created_at])
+  // Mit neuer ID: die alte kann inzwischen vergeben sein
+  await c.execute("INSERT INTO activity (node_id, kind, text, created_at, author) VALUES ($1, 'comment', $2, $3, $4)", [nodeId, a.text, a.created_at, a.author ?? null])
 }
 
 // Seiten, die per [[Titel|id]] auf diese Seite verweisen

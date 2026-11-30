@@ -60,6 +60,8 @@ import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialo
 import { buildExport, decodeText, importedPage, packNotebook, safeName, unpackNotebook } from './io.js'
 import { IMAGE, planImport } from './interop.js'
 import { syncVault } from './obsidian.js'
+import ShareDialog from './Share.jsx'
+import { useTeam } from './team.js'
 import { setLinkData } from './Links.jsx'
 import { AppContext } from './ctx.js'
 
@@ -632,6 +634,46 @@ export default function App() {
     return () => clearInterval(t)
   }, [reload])
 
+  // Team-Notizbücher: Abgeglichenes zeigen, auch in den Seitenfenstern, und sagen, was mit eigenen Änderungen passiert ist
+  const [sharing, setSharing] = useState(null)
+  const teamSaid = useRef(new Set())
+  const team = useTeam(!windowPage, (r) => {
+    if (r.touched.size || r.added.length || r.removed.length) {
+      reload()
+      db.nodesChanged()
+    }
+    if (r.touched.size) emit('team-touched', [...r.touched]).catch(() => {})
+    if (r.activity) {
+      refreshComments()
+      emit('team-touched', []).catch(() => {})
+    }
+    const name = (x) => `„${x.title || 'Ohne Titel'}“`
+    const says = [
+      ...r.removed.map((x) => [`${x.reason === 'ended' ? `${name(x)} wird nicht mehr geteilt.` : `Du hast keinen Zugriff mehr auf ${name(x)}.`} Die Kopie auf diesem PC wurde entfernt.${x.rescued ? ' Deine nicht übertragenen Änderungen liegen in einem privaten Notizbuch.' : ''}`, x.rescued]),
+      ...r.reverted.map((x) => [`${name(x)} darfst du nur lesen. Deine Änderungen liegen in einem privaten Notizbuch.`, x.rescued]),
+      ...r.conflicts.map((x) => [`${name(x)} wurde gleichzeitig geändert. Deine Fassung liegt als eigene Seite daneben.`, x.copy]),
+      ...r.added.filter((x) => !x.isOwner).map((x) => [`${x.owner} hat ${name(x)} mit dir geteilt.`, x.id]),
+    ]
+    if (says.length) {
+      const id = says.find((s) => s[1])?.[1]
+      setNotice({ text: says.slice(0, 3).map((s) => s[0]).join(' ') + (says.length > 3 ? ` Dazu ${says.length - 3} weitere Hinweise.` : ''), ...(id && { label: 'Öffnen', run: () => slashApp.current?.open(id) }) })
+    }
+    // Jede Störung einmal melden; behoben und wieder da, noch einmal. Sie steht auch unter „Teilen …“
+    const now = new Set(r.problems.map((p) => `Team-Abgleich „${p.title || 'Ohne Titel'}“: ${p.message}`))
+    const fresh = [...now].find((text) => !teamSaid.current.has(text))
+    if (fresh) setError(fresh)
+    teamSaid.current = now
+  })
+  useEffect(() => {
+    const off = listen('team-touched', (e) => {
+      for (const id of e.payload) dispatchEvent(new CustomEvent('nexora-extern', { detail: id }))
+      dispatchEvent(new Event('nexora-activity'))
+    })
+    return () => {
+      off.then((f) => f())
+    }
+  }, [])
+
   // Fenstertitel folgt dem Seitentitel
   const windowTitle = windowPage && nodes ? (VIEWS[windowPage]?.[0] ?? nodes.find((n) => n.id === windowPage)?.title ?? null) : null
   useEffect(() => {
@@ -773,7 +815,25 @@ export default function App() {
   }
 
   // replay: Rückgängig/Wiederholen; dann kein neuer Schritt und keine Folgen (nächster Termin, Tagebuch)
+  // Team-Notizbuch, in dem der Eintrag liegt
+  const teamBook = (id) => team.books.get(pathOf(id)[0]?.id)
+  // Was hier nicht geht, gleich sagen statt es erst anzuzeigen; die Datenbank (db.js) und der Server prüfen das Recht auch
+  function teamDenies(id, fields) {
+    const keys = Object.keys(fields)
+    const book = team.books.get(id)
+    const own = keys.every((k) => ['favorite', 'area'].includes(k) || (book && (k === 'sort' || (k === 'parent_id' && !fields.parent_id))))
+    const readOnly = [!own && id, fields.parent_id].map((x) => x && teamBook(x)).find((b) => b?.level === 'read')
+    const text = readOnly
+      ? `„${readOnly.title || 'Ohne Titel'}“ ist für dich nur zum Lesen freigegeben.`
+      : book && !book.problem && fields.deleted_at
+        ? book.is_owner ? 'Dieses Notizbuch ist geteilt. Beende zuerst das Teilen: Rechtsklick auf das Notizbuch, „Teilen …“.' : `${book.owner || 'Jemand'} teilt dieses Notizbuch mit dir. Löschen kann es nur der Inhaber.`
+        : book && fields.area === 'privat' ? 'Geteilte Notizbücher bleiben im Bereich Arbeit.' : ''
+    if (text) setNotice(text)
+    return !!text
+  }
+
   function save(id, fields, { replay = false } = {}) {
+    if (teamDenies(id, fields)) return false
     const node = tree.alive.get(id) ?? nodes.find((n) => n.id === id) // auch Gelöschte (Wiederherstellen)
     // vor dem Merken für Strg+Z: Änderung und Regeln sind ein Schritt, der Verlauf zeigt beides
     if (node?.kind === 'row' && fields.props && !replay) {
@@ -1519,7 +1579,7 @@ export default function App() {
     moveArea(id) {
       const n = tree.alive.get(id)
       const to = n.area === 'privat' ? null : 'privat'
-      save(id, { area: to })
+      if (save(id, { area: to }) === false) return
       setNotice(`„${n.title || 'Ohne Titel'}“ liegt jetzt im Bereich ${to ? 'Privat' : 'Arbeit'}.`)
       if (current && pathOf(current).some((p) => p.id === id)) setCurrent('today')
     },
@@ -1529,9 +1589,10 @@ export default function App() {
       if (node && title !== node.title) save(id, { title: title.trim() || node.title })
     },
     save,
+    share: setSharing,
     remove(id) {
       const n = tree.alive.get(id)
-      save(id, { deleted_at: new Date().toISOString() })
+      if (save(id, { deleted_at: new Date().toISOString() }) === false) return
       setNotice({ text: `„${n?.title || 'Ohne Titel'}“ liegt im Papierkorb.`, label: 'Rückgängig', run: () => undoKeys.current.undo() }) // aktueller Stand, nicht der beim Löschen
       if (windowPage === id) getCurrentWindow().close().catch(() => {})
       else if (current && pathOf(current).some((n) => n.id === id)) setCurrent(tree.alive.get(id)?.parent_id ?? 'today')
@@ -1626,6 +1687,8 @@ export default function App() {
     // Bereich der Seite, die hier bearbeitet wird; ein Seitenfenster kann in einem anderen liegen als das Hauptfenster
     textArea: windowPage ? tree.areaOf(windowPage) : area,
     openAiSettings: () => (setSettingsTab('ki'), actions.open('settings')),
+    openTeamSettings: () => (setSettingsTab('team'), actions.open('settings')),
+    team: { ...team, of: teamBook },
     openSpeechSettings: () => (setSettingsTab('sprache'), actions.open('settings')),
     areaOf: tree.areaOf,
     // Seite für eine Mitschrift: gleich mit Inhalt anlegen und öffnen
@@ -1995,6 +2058,7 @@ export default function App() {
           onClose={() => setOneNote(null)}
         />
       )}
+      {sharing && tree.alive.has(sharing) && <ShareDialog node={tree.alive.get(sharing)} onClose={() => setSharing(null)} />}
       {news && <News version={news} onClose={() => setNews(null)} />}
       {tour && (
         <Tour

@@ -130,6 +130,12 @@ pub fn run() {
             sql: include_str!("../migrations/011_suchtext.sql"),
             kind: MigrationKind::Up,
         },
+        Migration {
+            version: 12,
+            description: "team",
+            sql: include_str!("../migrations/012_team.sql"),
+            kind: MigrationKind::Up,
+        },
     ];
 
     tauri::Builder::default()
@@ -204,6 +210,12 @@ pub fn run() {
             admin::open_admin_link,
             team::team_status,
             team::team_logout,
+            team::team_request,
+            team::team_file_stat,
+            team::team_file_upload,
+            team::team_file_download,
+            team::team_file_copy,
+            team::team_file_remove,
             vault::vault_status,
             vault::vault_unlock,
             vault::vault_lock,

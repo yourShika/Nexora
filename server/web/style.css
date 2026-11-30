@@ -1,7 +1,8 @@
 @import "tailwindcss";
 @import "../../src/tokens.css";
-/* Auswahlliste aus der Desktop-App */
+/* Gemeinsam mit der Desktop-App */
 @source "../../src/Select.jsx";
+@source "../../src/Shares.jsx";
 
 body {
   margin: 0;

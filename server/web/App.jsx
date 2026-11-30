@@ -1,10 +1,11 @@
 // Rahmen der Weboberfläche: Anmeldung, Einladung, Navigation nach Rolle
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowClockwise, ClockCounterClockwise, GearSix, List, SignOut, UserCircle, UsersThree, X } from '@phosphor-icons/react'
+import { ArrowClockwise, ClockCounterClockwise, GearSix, Notebook, List, SignOut, UserCircle, UsersThree, X } from '@phosphor-icons/react'
 import icon from '../../src-tauri/icons/icon.svg'
 import { api } from './api.js'
 import Audit from './Audit.jsx'
 import { login, logout, SignedOut, startAuth } from './auth.js'
+import Notebooks from './Notebooks.jsx'
 import Settings from './Settings.jsx'
 import { Button, CopyField, dateTime, Loading, Note, Page, ROLES } from './ui.jsx'
 import Users from './Users.jsx'
@@ -12,6 +13,7 @@ import Users from './Users.jsx'
 const INVITE = 'nexora-einladung'
 const PAGES = {
   '/konto': ['Mein Konto', UserCircle],
+  '/notizbuecher': ['Notizbücher', Notebook],
   '/benutzer': ['Benutzer', UsersThree, true],
   '/einstellungen': ['Einstellungen', GearSix, true],
   '/protokoll': ['Protokoll', ClockCounterClockwise, true],
@@ -83,7 +85,7 @@ export default function App({ config }) {
   const here = allowed.includes(path) ? path : allowed.includes('/benutzer') && path === '/' ? '/benutzer' : '/konto'
   return (
     <Shell me={me} here={here} pages={allowed} go={go}>
-      {here === '/benutzer' ? <Users me={me} onMeChanged={enter} /> : here === '/einstellungen' ? <Settings me={me} /> : here === '/protokoll' ? <Audit /> : <Account me={me} />}
+      {here === '/notizbuecher' ? <Notebooks me={me} /> : here === '/benutzer' ? <Users me={me} onMeChanged={enter} /> : here === '/einstellungen' ? <Settings me={me} /> : here === '/protokoll' ? <Audit /> : <Account me={me} />}
     </Shell>
   )
 }

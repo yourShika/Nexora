@@ -1,0 +1,813 @@
+// Mehrere PCs (echte SQLite-Datenbanken aus den Migrationen der App) gegen den echten Team-Server
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { createHash, randomUUID } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { person, startServer, tempDir } from '../server/testing.js'
+import { createTeamSync, filePaths } from './teamsync.js'
+
+const MIGRATIONS = new URL('../src-tauri/migrations/', import.meta.url)
+const NB = 'nb-team'
+const sha = (data) => createHash('sha256').update(data).digest('hex')
+
+// Wie @tauri-apps/plugin-sql: $1, $2, … und rowsAffected
+function openLocal(file) {
+  const db = new DatabaseSync(file ?? ':memory:', { enableForeignKeyConstraints: true })
+  const run = (text, args, fn) => {
+    const used = new Set([...text.matchAll(/\$(\d+)/g)].map((m) => m[1]))
+    assert.equal(Math.max(0, ...used), args.length, `Parameter passen nicht: ${text}`)
+    return fn(db.prepare(text), Object.fromEntries(args.map((v, i) => [`$${i + 1}`, v]).filter(([k]) => used.has(k.slice(1)))))
+  }
+  return {
+    db,
+    select: async (text, args = []) => run(text, args, (s, a) => s.all(a).map((r) => ({ ...r }))),
+    execute: async (text, args = []) => run(text, args, (s, a) => ({ rowsAffected: Number(s.run(a).changes) })),
+  }
+}
+
+function migrate(db) {
+  for (const f of readdirSync(MIGRATIONS).sort()) db.exec(readFileSync(new URL(f, MIGRATIONS), 'utf8'))
+  db.exec("DELETE FROM nodes WHERE kind = 'page'; DELETE FROM nodes WHERE kind = 'section'; DELETE FROM nodes")
+}
+
+async function setup(t, cfg) {
+  const s = await startServer(t, cfg)
+  const chef = person('chef', 'Chef')
+  await s.call('GET', '/api/me', chef)
+  await s.call('PUT', '/api/admin/settings/access', chef, { mode: 'entra', inviteDays: 7 })
+
+  // Ein PC mit eigener Datenbank und eigenem Datenordner
+  const pc = async (who, name, { file } = {}) => {
+    const c = { who, name, server: s, offline: false, lose: false, requests: [], dir: tempDir() }
+    c.token = person(who, name)
+    await s.call('GET', '/api/me', c.token)
+    c.sql = openLocal(file)
+    if (!file || !c.sql.db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'nodes'").get()) migrate(c.sql.db)
+    t.after(() => c.sql.db.close())
+    const request = async (method, path, init) => {
+      if (c.offline) throw Object.assign(new Error('Server nicht erreichbar'), { offline: true })
+      c.requests.push(`${method} ${path}`)
+      const res = await fetch(c.server.base + path, { method, ...init, headers: { authorization: `Bearer ${c.token}`, ...init.headers } })
+      if (!res.ok) {
+        const e = await res.json()
+        throw Object.assign(new Error(e.error), { status: res.status, code: e.code })
+      }
+      if (c.lose && method === 'POST' && path.endsWith('/changes')) {
+        c.lose = false
+        throw Object.assign(new Error('Verbindung abgebrochen'), { offline: true })
+      }
+      return res
+    }
+    const local = (path) => join(c.dir, path)
+    const stat = (path) => {
+      if (!existsSync(local(path))) return null
+      const { size, mtimeMs } = statSync(local(path))
+      return { hash: sha(readFileSync(local(path))), size, mtime: Math.round(mtimeMs) }
+    }
+    c.files = {
+      stat: async (path) => stat(path),
+      upload: async (id, path, base) =>
+        (await request('PUT', `/api/notebooks/${id}/files?path=${encodeURIComponent(path)}${base ? `&base=${base}` : ''}`, { body: readFileSync(local(path)) })).json(),
+      download: async (id, path, hash, replace) => {
+        const res = await request('GET', `/api/notebooks/${id}/files?path=${encodeURIComponent(path)}`, {})
+        const data = Buffer.from(await res.arrayBuffer())
+        assert.equal(sha(data), hash)
+        assert.equal(stat(path)?.hash ?? null, replace)
+        c.write(path, data)
+        return stat(path)
+      },
+      copy: async (from, to) => (mkdirSync(dirname(local(to)), { recursive: true }), copyFileSync(local(from), local(to))),
+      remove: async (path) => rmSync(local(path), { force: true }),
+    }
+    c.write = (path, data) => (mkdirSync(dirname(local(path)), { recursive: true }), writeFileSync(local(path), data))
+    c.read = (path) => (existsSync(local(path)) ? readFileSync(local(path), 'utf8') : null)
+    c.start = () => {
+      c.team = createTeamSync({
+        sql: c.sql, files: c.files,
+        api: async (method, path, body) => (await request(method, path, body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json(),
+      })
+    }
+    c.start()
+    c.sync = async () => {
+      const r = await c.team.run()
+      assert.deepEqual(r.problems, [])
+      assert.deepEqual(c.sql.db.prepare('PRAGMA foreign_key_check').all(), [])
+      return r
+    }
+    c.get = (id) => c.sql.db.prepare('SELECT * FROM nodes WHERE id = ?').get(id)
+    c.all = (where = '1') => c.sql.db.prepare(`SELECT * FROM nodes WHERE ${where} ORDER BY sort, id`).all()
+    c.set = (id, values) => {
+      values = { ...values, updated_at: new Date().toISOString() }
+      const keys = Object.keys(values)
+      assert.equal(Number(c.sql.db.prepare(`UPDATE nodes SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`).run(...Object.values(values), id).changes), 1)
+    }
+    c.add = (id, kind, parent, title, rest = {}) => {
+      const row = { id, kind, parent_id: parent, title, ...rest }
+      c.sql.db.prepare(`INSERT INTO nodes (${Object.keys(row).join(', ')}) VALUES (${Object.keys(row).map(() => '?').join(', ')})`).run(...Object.values(row))
+    }
+    c.purge = (id) => c.sql.db.prepare('WITH RECURSIVE t(id) AS (SELECT ? UNION ALL SELECT n.id FROM nodes n JOIN t ON n.parent_id = t.id) DELETE FROM nodes WHERE id IN t').run(id)
+    c.say = (id, text, kind = 'comment', at = new Date().toISOString()) => c.sql.db.prepare('INSERT INTO activity (node_id, kind, text, created_at) VALUES (?, ?, ?, ?)').run(id, kind, text, at)
+    c.talk = (id) => c.sql.db.prepare('SELECT text, author FROM activity WHERE node_id = ? ORDER BY created_at, text').all(id).map((a) => [a.text, a.author])
+    c.pending = () => c.team.pending(NB)
+    return c
+  }
+
+  const anna = await pc('anna', 'Anna')
+  anna.add(NB, 'notebook', null, 'Runbooks', { area: null, sort: 3, config: '{"view":"x"}' })
+  anna.add('sec', 'section', NB, 'Server', { sort: 1 })
+  anna.add('page', 'page', 'sec', 'Neustart', { sort: 1, body: 'Text eins' })
+  anna.add('list', 'database', NB, 'LOP', { sort: 2, config: JSON.stringify({ nextNr: 2, fields: [{ id: 'status', name: 'Status', options: [{ id: 'o1', name: 'Offen' }] }] }) })
+  anna.add('row', 'row', 'list', 'Punkt 1', { sort: 1, props: '{"nr":1,"status":"o1"}' })
+  await anna.team.share(NB)
+  await anna.sync()
+  const ben = await pc('ben', 'Ben')
+  const share = (subject, level) => anna.team.api('PUT', `/api/notebooks/${NB}/shares`, { kind: 'user', subject, level })
+  await share('ben', 'edit')
+  await ben.sync()
+  // Beide PCs und der Server haben denselben Stand, niemand hat noch etwas offen
+  const equal = async (...pcs) => {
+    const who = pcs.length ? pcs : [anna, ben]
+    for (let i = 0; i < 4; i++) for (const c of who) await c.sync()
+    const tree = (c) => c.sql.db.prepare(`WITH RECURSIVE t(id, dead) AS (SELECT id, 0 FROM nodes WHERE id = ? UNION ALL SELECT n.id, t.dead OR n.deleted_at IS NOT NULL FROM nodes n JOIN t ON n.parent_id = t.id)
+      SELECT n.id, n.parent_id, n.kind, n.title, n.body, n.props, n.config, n.locked FROM t JOIN nodes n ON n.id = t.id WHERE NOT t.dead AND n.id <> ? ORDER BY n.id`).all(NB, NB)
+      .map((n) => ({ ...n, props: JSON.parse(n.props ?? '{}'), config: JSON.parse(n.config ?? '{}') }))
+    for (const c of who.slice(1)) assert.deepEqual(tree(c), tree(who[0]))
+    for (const c of who) assert.equal(await c.pending(), 0, `${c.name} hat noch etwas offen`)
+    return tree(who[0])
+  }
+  return { ...s, server: s, pc, anna, ben, share, equal, chef }
+}
+
+test('Teilen: kommt vollständig an; Ort, Reihenfolge und Bereich des Notizbuchs bleiben eigene Sache', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  assert.equal((await equal()).length, 4)
+  assert.equal(ben.get(NB).title, 'Runbooks')
+  assert.equal(ben.get(NB).config, null)
+  ben.set(NB, { sort: 77, title: 'Runbooks neu' })
+  await equal()
+  assert.deepEqual([anna.get(NB).title, anna.get(NB).sort, ben.get(NB).sort], ['Runbooks neu', 3, 77])
+  assert.deepEqual((await ben.team.list()).map((n) => [n.level, n.owner, n.is_owner, n.title]), [['edit', 'Anna', 0, 'Runbooks neu']])
+  // Ohne Änderung nur eine Statusfrage
+  ben.requests.length = 0
+  await ben.sync()
+  assert.deepEqual(ben.requests, ['POST /api/notebooks/status'])
+})
+
+test('Teilen lehnt ab: privater Bereich, verbundene Notizbücher, Papierkorb, Abschnitte', async (t) => {
+  const { anna } = await setup(t)
+  anna.add('p', 'notebook', null, 'Privat', { area: 'privat' })
+  anna.add('o', 'notebook', null, 'OneNote', { config: '{"onenote":{"id":"x"}}' })
+  anna.add('v', 'notebook', null, 'Obsidian', { config: '{"obsidian":{"path":"x"}}' })
+  anna.add('w', 'notebook', null, 'Weg', { deleted_at: '2026-01-01' })
+  await assert.rejects(anna.team.share('p'), /Privat/)
+  await assert.rejects(anna.team.share('o'), /OneNote/)
+  await assert.rejects(anna.team.share('v'), /Obsidian/)
+  await assert.rejects(anna.team.share('w'), /Nur ein Notizbuch/)
+  await assert.rejects(anna.team.share('sec'), /Nur ein Notizbuch/)
+})
+
+test('Offline: verschiedene Felder werden zusammengeführt, beim selben Feld zählt die letzte Übertragung', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  ben.offline = true
+  ben.set('page', { body: 'Text von Ben' })
+  ben.set('row', { props: '{"nr":1,"status":"o1","wer":"Ben"}' })
+  ben.add('neu', 'page', 'sec', 'Offline angelegt', { body: 'Hallo' })
+  await assert.rejects(ben.team.run(), /nicht erreichbar/)
+  assert.equal(await ben.pending(), 3)
+  anna.set('page', { title: 'Neustart (Anna)' })
+  anna.set('row', { title: 'Punkt eins', props: '{"nr":1,"status":"o2"}' })
+  await anna.sync()
+  ben.start() // Nexora neu gestartet
+  ben.offline = false
+  await equal()
+  assert.deepEqual([anna.get('page').title, anna.get('page').body], ['Neustart (Anna)', 'Text von Ben'])
+  assert.deepEqual(JSON.parse(anna.get('row').props), { nr: 1, status: 'o2', wer: 'Ben' })
+  assert.equal(ben.get('row').title, 'Punkt eins')
+  assert.equal(anna.get('neu').body, 'Hallo')
+
+  ben.set('row', { title: 'B' })
+  anna.set('row', { title: 'A' })
+  await anna.sync()
+  await equal()
+  assert.equal(anna.get('row').title, 'B')
+})
+
+test('Textkonflikt: fremde Fassung bleibt, die eigene kommt als Seite daneben, auch bei Listenpunkten', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  for (const id of ['page', 'row']) {
+    anna.set(id, { body: `${id} von Anna` })
+    ben.set(id, { body: `${id} von Ben` })
+  }
+  await anna.sync()
+  const { conflicts } = await ben.sync()
+  assert.deepEqual(conflicts.map((c) => c.id).sort(), ['page', 'row'])
+  await equal()
+  assert.equal(ben.get('page').body, 'page von Anna')
+  const copies = anna.all("title LIKE '%Fassung von Ben%'")
+  assert.deepEqual(copies.map((c) => [c.kind, c.parent_id, c.body]).sort(), [['page', NB, 'row von Ben'], ['page', 'sec', 'page von Ben']])
+  // Gleicher Text ist kein Konflikt
+  anna.set('page', { body: 'gleich' })
+  ben.set('page', { body: 'gleich' })
+  await equal()
+  assert.equal(anna.all("title LIKE '%Fassung von%'").length, 2)
+})
+
+test('Konflikt erst beim Senden: jemand war zwischen Abrufen und Senden schneller', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  ben.set('page', { body: 'Ben' })
+  anna.set('page', { body: 'Anna' })
+  // Anna überträgt genau zwischen Bens Abruf und seinem Senden
+  const { stat } = ben.files
+  let once = true
+  const select = ben.sql.select
+  ben.sql.select = async (text, args) => {
+    if (once && text.includes('AS dead') && text.includes('LEFT JOIN team_nodes')) {
+      once = false
+      await anna.sync()
+    }
+    return select(text, args)
+  }
+  assert.equal((await ben.sync()).again, true)
+  ben.sql.select = select
+  ben.files.stat = stat
+  await equal()
+  assert.equal(anna.get('page').body, 'Anna')
+  assert.deepEqual(anna.all("title LIKE '%Fassung von Ben%'").map((n) => n.body), ['Ben'])
+})
+
+test('Nur der Titel gesendet, während jemand anderes den Text ändert: dessen Text wird nicht überschrieben', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  ben.set('page', { title: 'Nur Titel' })
+  anna.set('page', { body: 'Neuer Text von Anna' })
+  const select = ben.sql.select
+  let once = true
+  ben.sql.select = async (text, args) => {
+    if (once && text.includes('LEFT JOIN team_nodes')) {
+      once = false
+      await anna.sync()
+    }
+    return select(text, args)
+  }
+  await ben.sync()
+  ben.sql.select = select
+  ben.set('page', { body: 'Ben tippt weiter' })
+  await equal()
+  assert.equal(anna.get('page').body, 'Neuer Text von Anna')
+  assert.deepEqual(anna.all("title LIKE '%Fassung von Ben%'").map((n) => n.body), ['Ben tippt weiter'])
+})
+
+test('Verlorene Antwort: derselbe PC erzeugt keinen Konflikt mit sich selbst, auch wenn weitergetippt wurde', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  ben.set('page', { body: 'eins' })
+  ben.lose = true
+  await assert.rejects(ben.team.run(), /abgebrochen/)
+  ben.set('page', { body: 'eins zwei' })
+  await equal()
+  assert.equal(anna.get('page').body, 'eins zwei')
+  assert.equal(anna.all("title LIKE '%Fassung von%'").length, 0)
+})
+
+test('Weitertippen während der Übertragung geht nicht verloren', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  ben.set('page', { body: 'a' })
+  const execute = ben.sql.execute
+  ben.sql.execute = async (text, args) => {
+    if (text.includes('INTO team_nodes') && args[1] === 'page') ben.set('page', { body: 'ab' })
+    return execute(text, args)
+  }
+  await ben.sync()
+  ben.sql.execute = execute
+  await equal()
+  assert.equal(anna.get('page').body, 'ab')
+  assert.equal(anna.all("title LIKE '%Fassung von%'").length, 0)
+
+  // Beim Übernehmen: hier ändert sich der Titel zwischen Lesen und Schreiben
+  anna.set('page', { title: 'von Anna' })
+  await anna.sync()
+  const select = ben.sql.select
+  let once = true
+  ben.sql.select = async (text, args) => {
+    const rows = await select(text, args)
+    if (once && text === 'SELECT * FROM nodes WHERE id = $1' && args[0] === 'page') {
+      once = false
+      ben.set('page', { title: 'von Ben' })
+    }
+    return rows
+  }
+  await ben.sync()
+  ben.sql.select = select
+  await equal()
+  assert.equal(anna.get('page').title, 'von Ben')
+})
+
+test('Löschen: landet beim anderen im Papierkorb, Wiederherstellen bringt alles zurück', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  anna.set('sec', { deleted_at: '2026-11-01T00:00:00.000Z' })
+  await equal()
+  assert.ok(ben.get('sec').deleted_at)
+  ben.set('sec', { deleted_at: null })
+  await equal()
+  assert.equal(anna.get('sec').deleted_at, null)
+
+  // Endgültig gelöscht: beim anderen nur Papierkorb
+  anna.say('page', 'wichtig')
+  await equal()
+  anna.purge('sec')
+  await anna.sync()
+  await ben.sync()
+  assert.ok(ben.get('sec').deleted_at)
+  assert.equal(ben.get('page').deleted_at, null) // hängt darunter
+  assert.equal(await ben.pending(), 0)
+  // Ben holt den Abschnitt zurück: samt Seite und Kommentar
+  ben.set('sec', { deleted_at: null })
+  await equal()
+  assert.equal(anna.get('page').body, 'Text eins')
+  assert.deepEqual(anna.talk('page'), [['wichtig', null]])
+  assert.deepEqual(ben.talk('page'), [['wichtig', 'Anna']])
+})
+
+test('Gelöscht und gleichzeitig geändert: die Änderung gewinnt, auch tief darunter und bei Neuem', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  ben.set('page', { body: 'noch gebraucht' })
+  ben.add('zusatz', 'row', 'list', 'Neuer Punkt', { props: '{"nr":2}' })
+  anna.purge('sec')
+  anna.purge('list')
+  await anna.sync()
+  await ben.sync()
+  await equal()
+  for (const c of [anna, ben]) {
+    assert.equal(c.get('page').body, 'noch gebraucht')
+    for (const id of ['sec', 'list', 'zusatz']) assert.equal(c.get(id).deleted_at, null, `${c.name} ${id}`)
+  }
+  assert.equal(anna.all("title LIKE '%Fassung von%'").length, 0)
+
+  // Umgekehrt: hier endgültig gelöscht, dort geändert. Der Kommentar bleibt erhalten
+  ben.say('page', 'Frage')
+  await equal()
+  anna.purge('page')
+  ben.set('page', { title: 'geändert' })
+  await ben.sync()
+  await equal()
+  assert.equal(anna.get('page').title, 'geändert')
+  assert.deepEqual(anna.talk('page'), [['Frage', 'Ben']])
+  assert.deepEqual(ben.talk('page'), [['Frage', null]])
+})
+
+test('Verschieben: gleichzeitig ineinander, unter Gelöschtes und in ein anderes Team-Notizbuch', async (t) => {
+  const { anna, ben, equal, share } = await setup(t)
+  anna.add('a', 'page', 'sec', 'A')
+  anna.add('b', 'page', 'sec', 'B')
+  await equal()
+  anna.set('a', { parent_id: 'b' })
+  ben.set('b', { parent_id: 'a' })
+  await anna.sync()
+  await equal()
+
+  // Ziel hier gelöscht: der Eintrag bleibt sichtbar und für alle am selben Ort
+  anna.add('ziel', 'section', NB, 'Ziel')
+  await equal()
+  anna.set('page', { parent_id: 'ziel' })
+  await anna.sync()
+  ben.purge('ziel')
+  await ben.sync()
+  const tree = await equal()
+  assert.ok(tree.some((n) => n.id === 'page'))
+
+  // Zweites Team-Notizbuch: Seite mit Unterseite und Kommentar zieht um
+  anna.add('nb2', 'notebook', null, 'Zweites')
+  anna.add('oben', 'page', NB, 'Oben', { body: 'oben' })
+  anna.add('unten', 'page', 'oben', 'Unten', { body: 'unten' })
+  anna.say('unten', 'Hinweis')
+  await anna.team.share('nb2')
+  await anna.team.api('PUT', '/api/notebooks/nb2/shares', { kind: 'user', subject: 'ben', level: 'edit' })
+  await equal()
+  assert.equal(ben.get('unten').parent_id, 'oben')
+  anna.set('oben', { parent_id: 'nb2' })
+  await anna.sync()
+  anna.set('unten', { body: 'unten neu' })
+  await anna.sync()
+  await equal()
+  assert.deepEqual([ben.get('oben').parent_id, ben.get('oben').deleted_at, ben.get('unten').body, ben.get('unten').deleted_at], ['nb2', null, 'unten neu', null])
+  assert.deepEqual(ben.talk('unten'), [['Hinweis', 'Anna']])
+  assert.equal(ben.all("title LIKE '%Fassung von%'").length, 0)
+  // und wieder zurück
+  ben.set('oben', { parent_id: NB })
+  await equal()
+  assert.deepEqual([anna.get('oben').parent_id, anna.get('unten').body], [NB, 'unten neu'])
+  assert.equal(await anna.team.pending('nb2'), 0)
+  await share('ben', 'edit')
+})
+
+test('Herausgezogen in ein privates Notizbuch: bleibt dort und verschwindet bei den anderen', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  anna.add('mein', 'notebook', null, 'Mein')
+  anna.set('page', { parent_id: 'mein' })
+  ben.set('page', { title: 'Bens Titel' })
+  await ben.sync()
+  await anna.sync()
+  await ben.sync()
+  assert.deepEqual([anna.get('page').parent_id, anna.get('page').title, anna.get('page').deleted_at], ['mein', 'Bens Titel', null])
+  assert.ok(ben.get('page').deleted_at)
+  // Ab jetzt ist sie privat
+  anna.set('page', { body: 'geheim' })
+  await equal()
+  assert.equal(ben.get('page').body, 'Text eins')
+  assert.equal(anna.server.db.prepare("SELECT COUNT(*) AS n FROM nodes WHERE body = 'geheim'").get().n, 0)
+})
+
+test('LOP-Nummern: offline doppelt vergeben, danach eindeutig und überall gleich', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  for (const c of [anna, ben]) {
+    c.add(`neu-${c.who}`, 'row', 'list', `von ${c.name}`, { props: '{"nr":2}' })
+    c.set('list', { config: JSON.stringify({ ...JSON.parse(c.get('list').config), nextNr: 3 }) })
+  }
+  await anna.sync()
+  await equal()
+  const nr = (c, id) => JSON.parse(c.get(id).props).nr
+  for (const c of [anna, ben]) assert.deepEqual([nr(c, 'neu-anna'), nr(c, 'neu-ben'), JSON.parse(c.get('list').config).nextNr], [2, 3, 4])
+})
+
+test('Verbindungen dieses PCs (OneNote, Obsidian) und persönliche Angaben werden nie übertragen', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  anna.set('page', { config: '{"onenote":{"id":"geheim"},"breit":true}', favorite: 1, opened_at: '2026-01-01' })
+  ben.set('page', { config: '{"obsidian":{"file":"x"}}' })
+  for (let i = 0; i < 3; i++) for (const c of [anna, ben]) await c.sync()
+  assert.deepEqual(JSON.parse(anna.get('page').config), { onenote: { id: 'geheim' }, breit: true })
+  assert.deepEqual(JSON.parse(ben.get('page').config), { obsidian: { file: 'x' }, breit: true })
+  assert.deepEqual([ben.get('page').favorite, ben.get('page').opened_at], [0, null])
+  assert.equal(anna.server.db.prepare("SELECT COUNT(*) AS n FROM nodes WHERE config LIKE '%geheim%'").get().n, 0)
+  assert.equal(await anna.pending(), 0)
+  ben.set('page', { config: null })
+  await equal(ben)
+  assert.equal(JSON.parse(anna.get('page').config).breit, true)
+})
+
+test('Kommentare: Namen, Ändern, Löschen; fremde bleiben ohne „Verwalten“', async (t) => {
+  const { anna, ben, equal, share } = await setup(t)
+  anna.say('row', 'Frage?', 'comment', '2026-11-01T08:00:00.000Z')
+  ben.say('row', 'Antwort', 'comment', '2026-11-01T09:00:00.000Z')
+  ben.say('row', 'Status: offen → erledigt', 'change', '2026-11-01T10:00:00.000Z')
+  await equal()
+  assert.deepEqual(anna.talk('row'), [['Frage?', null], ['Antwort', 'Ben'], ['Status: offen → erledigt', 'Ben']])
+  assert.deepEqual(ben.talk('row'), [['Frage?', 'Anna'], ['Antwort', null], ['Status: offen → erledigt', null]])
+  ben.sql.db.exec("UPDATE activity SET text = 'Antwort 2' WHERE text = 'Antwort'")
+  ben.sql.db.exec("DELETE FROM activity WHERE text = 'Frage?'")
+  assert.equal((await ben.sync()).activity, true)
+  await equal()
+  assert.deepEqual(ben.talk('row').map((x) => x[0]), ['Frage?', 'Antwort 2', 'Status: offen → erledigt'])
+  assert.deepEqual(anna.talk('row'), [['Frage?', null], ['Antwort 2', 'Ben'], ['Status: offen → erledigt', 'Ben']])
+  await share('ben', 'manage')
+  ben.sql.db.exec("DELETE FROM activity WHERE text = 'Frage?'")
+  await equal()
+  assert.equal(anna.talk('row').length, 2)
+})
+
+test('Zugriff entzogen: Kopie und ihre Dateien verschwinden, Eigenes bleibt als privates Notizbuch', async (t) => {
+  const { anna, ben, equal, share } = await setup(t)
+  const only = `bilder/${randomUUID()}.png`
+  const both = `bilder/${randomUUID()}.png`
+  for (const p of [only, both]) anna.write(p, p)
+  anna.set('page', { body: `![](${only}) ![](${both})` })
+  await equal()
+  assert.equal(ben.read(only), only)
+  ben.add('privat', 'notebook', null, 'Bens Notizbuch')
+  ben.add('behalten', 'page', 'privat', 'Behalten', { body: `![](${both})` })
+  ben.offline = true
+  ben.set('page', { body: 'Bens ungesendeter Text' })
+  ben.set('row', { props: '{"nr":1,"status":"o1","wer":"Ben"}' })
+  ben.add('r2', 'row', 'list', 'Neuer Punkt', { props: '{"nr":2,"status":"o1"}', body: 'Details' })
+  ben.add('eigene', 'database', NB, 'Eigene Liste', { config: '{"fields":[]}' })
+  ben.add('er1', 'row', 'eigene', 'Eintrag', { props: '{"nr":1}' })
+  ben.set('sec', { parent_id: NB })
+  ben.say('row', 'Mein Kommentar')
+  await share('ben', null)
+  ben.offline = false
+  const { removed } = await ben.sync()
+  assert.deepEqual(removed.map((r) => [r.title, r.reason]), [['Runbooks', 'no_access']])
+  for (const id of [NB, 'sec', 'page', 'list', 'row', 'r2']) assert.equal(ben.get(id), undefined, id)
+  for (const table of ['team_notebooks', 'team_nodes', 'team_activity', 'team_files']) assert.equal(ben.sql.db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n, 0, table)
+  const saved = ben.all(`parent_id = '${removed[0].rescued}'`)
+  assert.equal(ben.get(removed[0].rescued).title, 'Eigene Änderungen: Runbooks')
+  assert.deepEqual(saved.map((n) => n.title).sort(), ['Eigene Liste', 'Kommentar zu Punkt 1', 'Neustart', 'Neuer Punkt', 'Punkt 1'].sort())
+  const body = (title) => saved.find((n) => n.title === title).body
+  assert.equal(body('Neustart'), 'Bens ungesendeter Text')
+  assert.equal(body('Punkt 1'), '- **wer:** Ben') // nur das Geänderte, nicht der Inhalt der anderen
+  assert.match(body('Neuer Punkt'), /- \*\*Status:\*\* Offen\n\nDetails/)
+  assert.equal(ben.get('er1').parent_id, 'eigene')
+  assert.deepEqual([ben.read(only), ben.read(both)], [null, both])
+  assert.equal((await ben.sync()).removed.length, 0)
+  assert.equal(anna.get('page').title, 'Neustart')
+
+  // Wieder freigegeben: kommt frisch
+  await share('ben', 'read')
+  await ben.sync()
+  assert.equal(ben.get('page').body, anna.get('page').body)
+})
+
+test('Ohne eigene Änderungen bleibt nach dem Entziehen nichts zurück', async (t) => {
+  const { ben, share } = await setup(t)
+  await share('ben', null)
+  assert.equal((await ben.sync()).removed[0].rescued, null)
+  assert.equal(ben.all().length, 0)
+})
+
+test('Teilen beendet: beim Inhaber wird es privat (auch am zweiten PC), bei den anderen verschwindet es', async (t) => {
+  const { anna, ben, pc } = await setup(t)
+  const laptop = await pc('anna', 'Anna')
+  await laptop.sync()
+  assert.equal((await laptop.team.list())[0].is_owner, 1)
+  await anna.team.end(NB)
+  for (const c of [anna, laptop, ben]) await c.sync()
+  for (const c of [anna, laptop]) assert.deepEqual([c.get('page').body, (await c.team.list()).length], ['Text eins', 0])
+  assert.equal(ben.get(NB), undefined)
+  // Neu geteilt: der andere PC des Inhabers verbindet erst auf Wunsch und verliert nichts
+  laptop.set('page', { body: 'am Laptop' })
+  await anna.team.share(NB)
+  await anna.sync()
+  const r = await laptop.team.run()
+  assert.match(r.problems[0].message, /privates Notizbuch.*Teilen/)
+  await laptop.team.share(NB)
+  await laptop.sync()
+  await anna.sync()
+  assert.equal(anna.get('page').body, 'Text eins')
+  assert.deepEqual(anna.all("title LIKE '%Fassung von%'").map((n) => n.body), ['am Laptop'])
+})
+
+test('Nur Lesen: es wird nichts gesendet, eigene Änderungen werden gerettet und zurückgesetzt', async (t) => {
+  const { anna, ben, share, equal } = await setup(t)
+  anna.say('row', 'Kommentar')
+  await equal()
+  ben.add('privat', 'notebook', null, 'Bens')
+  await share('ben', 'read')
+  ben.set('page', { body: 'Versuch' })
+  ben.set('row', { title: 'anders' })
+  ben.add('neu', 'page', 'sec', 'Neue Seite', { body: 'neu' })
+  ben.set('list', { parent_id: 'neu' })
+  ben.say('row', 'darf nicht')
+  ben.sql.db.exec("DELETE FROM activity WHERE text = 'Kommentar'")
+  ben.requests.length = 0
+  const { reverted } = await ben.sync()
+  assert.ok(!ben.requests.some((r) => r.includes('POST') && r.includes('/changes')))
+  assert.equal(reverted.length, 1)
+  assert.deepEqual([ben.get('page').body, ben.get('row').title, ben.get('list').parent_id], ['Text eins', 'Punkt 1', NB])
+  assert.deepEqual(ben.talk('row'), [['Kommentar', 'Anna']])
+  assert.deepEqual(ben.all(`parent_id = '${reverted[0].rescued}'`).map((n) => [n.title, n.body]).sort(), [['Kommentar zu anders', ben.all("title = 'Kommentar zu anders'")[0].body], ['Neue Seite', 'neu'], ['Neustart', 'Versuch']])
+  assert.equal(await ben.pending(), 0)
+  assert.equal((await ben.sync()).reverted.length, 0)
+
+  // Gelöscht, herausgezogen: kommt wieder; Änderungen der anderen kommen weiter an
+  ben.purge('sec')
+  ben.set('list', { parent_id: 'privat' })
+  anna.set('page', { title: 'Neu von Anna' })
+  await anna.sync()
+  await ben.sync()
+  assert.deepEqual([ben.get('page').parent_id, ben.get('page').title, ben.get('list').parent_id], ['sec', 'Neu von Anna', NB])
+  assert.equal(await ben.pending(), 0)
+  anna.purge('page')
+  await anna.sync()
+  await ben.sync()
+  assert.ok(ben.get('page').deleted_at)
+})
+
+test('Fehler löschen nie: anderer Server, anderes Konto, unbekanntes Notizbuch, gesperrt, offline', async (t) => {
+  const { anna, ben, server, chef } = await setup(t)
+  const problem = async () => (await ben.team.list())[0].problem
+  const intact = () => assert.equal(ben.get('page').body, 'Text eins')
+
+  const other = await startServer(t)
+  await other.call('GET', '/api/me', chef)
+  await other.call('PUT', '/api/admin/settings/access', chef, { mode: 'entra', inviteDays: 7 })
+  await other.call('GET', '/api/me', ben.token)
+  ben.server = other
+  await ben.sync()
+  assert.equal(await problem(), 'other_server')
+  intact()
+  ben.server = server
+
+  const mine = ben.token
+  ben.token = person('carla', 'Carla')
+  await server.call('GET', '/api/me', ben.token)
+  await ben.sync()
+  assert.equal(await problem(), 'other_user')
+  intact()
+  ben.token = mine
+
+  await server.call('PATCH', '/api/admin/users/ben', chef, { status: 'blocked' })
+  await assert.rejects(ben.team.run(), (e) => e.code === 'blocked')
+  intact()
+  await server.call('PATCH', '/api/admin/users/ben', chef, { status: 'active' })
+  await ben.sync()
+  assert.equal(await problem(), null)
+
+  const row = server.db.prepare('SELECT * FROM notebooks').get()
+  server.db.exec('PRAGMA foreign_keys = OFF')
+  server.db.prepare('DELETE FROM notebooks WHERE id = ?').run(NB)
+  await ben.sync()
+  assert.equal(await problem(), 'unknown_notebook')
+  intact()
+  await assert.rejects(ben.team.release(NB), /geht nur/) // gehört Anna
+  server.db.prepare(`INSERT INTO notebooks (${Object.keys(row)}) VALUES (${Object.keys(row).map(() => '?')})`).run(...Object.values(row))
+  anna.set('page', { title: 'weiter' })
+  await anna.sync()
+  await ben.sync()
+  assert.deepEqual([await problem(), ben.get('page').title], [null, 'weiter'])
+})
+
+test('Server aus älterer Sicherung: nichts geht verloren, Unterschiede kommen als Seite daneben', async (t) => {
+  const { anna, ben, server, equal, pc } = await setup(t)
+  const carla = await pc('carla', 'Carla')
+  const backup = join(tempDir(), 'alt.db')
+  server.db.exec(`VACUUM INTO '${backup}'`)
+  anna.set('page', { body: 'nach der Sicherung' })
+  anna.add('spaeter', 'page', 'sec', 'Später', { body: 'neu' })
+  anna.say('row', 'später gesagt')
+  await equal()
+  await server.close()
+  const dataDir = tempDir()
+  copyFileSync(backup, join(dataDir, readdirSync(server.dataDir).find((f) => f.endsWith('.db'))))
+  const restored = await startServer(t, { dataDir })
+  for (const c of [anna, ben, carla]) c.server = restored
+  // Auf dem alten Server geht es erst einmal anders weiter
+  ben.set('row', { title: 'Bens Titel' })
+  assert.equal((await anna.sync()).rebuilt, true)
+  assert.equal((await ben.sync()).rebuilt, true)
+  await equal()
+  for (const c of [anna, ben]) {
+    assert.equal(c.get('spaeter').body, 'neu')
+    assert.equal(c.talk('row').length, 1)
+    assert.ok(c.all().some((n) => n.body === 'nach der Sicherung'))
+  }
+  assert.equal(anna.get('row').title, 'Bens Titel')
+})
+
+test('Lokale Datenbank aus älterer Sicherung: holt auf, ohne fremde Arbeit zu überschreiben', async (t) => {
+  const { anna, pc, share, equal } = await setup(t)
+  const file = join(tempDir(), 'carla.db')
+  const carla = await pc('carla', 'Carla', { file })
+  await share('carla', 'edit')
+  await carla.sync()
+  const backup = join(tempDir(), 'sicherung.db')
+  carla.sql.db.exec(`VACUUM INTO '${backup}'`)
+  carla.set('page', { body: 'von Carla, schon übertragen' })
+  await carla.sync()
+  anna.set('row', { title: 'Anna war hier' })
+  anna.purge('list')
+  anna.add('mehr', 'page', 'sec', 'Mehr')
+  await equal(anna, carla)
+  const again = await pc('carla', 'Carla', { file: backup })
+  again.set('sec', { title: 'nach dem Zurückspielen' })
+  await again.sync()
+  await equal(anna, again)
+  assert.equal(again.get('page').body, 'von Carla, schon übertragen')
+  assert.equal(anna.get('sec').title, 'nach dem Zurückspielen')
+  assert.equal(anna.get('list'), undefined)
+  assert.equal(anna.all("title LIKE '%Fassung von%'").length, 0)
+})
+
+test('Notizbuch hier im Papierkorb oder endgültig gelöscht: auf dem Server bleibt alles', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  ben.set(NB, { deleted_at: '2026-11-01T00:00:00.000Z' })
+  await ben.sync()
+  assert.equal((await ben.team.list())[0].problem, 'trashed')
+  ben.purge(NB)
+  await ben.sync()
+  await equal()
+  assert.equal(ben.get('page').body, 'Text eins')
+  assert.equal(ben.get(NB).deleted_at, null)
+  assert.equal((await ben.team.list())[0].problem, null)
+})
+
+test('Private Einträge mit derselben ID werden nie angefasst', async (t) => {
+  const { anna, pc, share } = await setup(t)
+  const carla = await pc('carla', 'Carla')
+  carla.add('mein', 'notebook', null, 'Mein')
+  carla.add('page', 'page', 'mein', 'Privat', { body: 'geheim' })
+  await share('carla', 'manage')
+  const r = await carla.sync()
+  assert.equal(r.skipped, 1)
+  for (let i = 0; i < 3; i++) for (const c of [carla, anna]) await c.sync()
+  assert.deepEqual([carla.get('page').parent_id, carla.get('page').body, anna.get('page').body], ['mein', 'geheim', 'Text eins'])
+  const dora = await pc('dora', 'Dora')
+  dora.add(NB, 'notebook', null, 'Zufall')
+  await share('dora', 'edit')
+  const d = await dora.team.run()
+  assert.match(d.problems[0].message, /schon als privates Notizbuch/)
+  assert.deepEqual([dora.get(NB).title, dora.all().length], ['Zufall', 1])
+})
+
+test('Dateien: Bilder und Anhänge, Änderungen, Konflikt und abgelehnte Dateien', async (t) => {
+  const { anna, ben, equal } = await setup(t, { maxFile: 2000 })
+  const pic = `bilder/${randomUUID()}.png`
+  const cover = `bilder/${randomUUID()}.jpg`
+  const doc = `anhaenge/${randomUUID()}/Plan & Übersicht.xlsx`
+  for (const p of [pic, cover, doc]) anna.write(p, `Inhalt ${p}`)
+  anna.set('page', { body: `![](${pic})\n\n[[datei:${doc.slice(9)}|12]]`, cover })
+  assert.equal((await anna.sync()).sent, 1)
+  assert.equal((await ben.sync()).files, true)
+  for (const p of [pic, cover, doc]) assert.equal(ben.read(p), `Inhalt ${p}`)
+  assert.equal((await ben.sync()).files, false)
+
+  // Anhang geändert: die Prüfung läuft spätestens jede Minute, hier durch Neustart
+  ben.write(doc, 'Ben 1')
+  ben.start()
+  await ben.sync()
+  await anna.sync()
+  assert.equal(anna.read(doc), 'Ben 1')
+
+  // Beide geändert: Server-Fassung bleibt am Platz, die eigene bekommt eine Seite daneben
+  anna.write(doc, 'Anna 2')
+  ben.write(doc, 'Ben 2')
+  anna.start()
+  await anna.sync()
+  ben.start()
+  const { conflicts } = await ben.sync()
+  assert.equal(conflicts.length, 1)
+  await equal()
+  assert.deepEqual([anna.read(doc), ben.read(doc)], ['Anna 2', 'Anna 2'])
+  const page = anna.get(conflicts[0].copy)
+  const [copy] = filePaths([page])
+  assert.match(copy, /\/Plan & Übersicht\.xlsx$/)
+  assert.equal(anna.read(copy), 'Ben 2')
+
+  // Zu groß: wird gemeldet, der Rest läuft weiter
+  const big = `anhaenge/${randomUUID()}/gross.bin`
+  anna.write(big, 'x'.repeat(5000))
+  anna.set('row', { body: `[[datei:${big.slice(9)}|5000]]` })
+  anna.set('sec', { title: 'trotzdem' })
+  const r = await anna.team.run()
+  assert.deepEqual(r.problems.map((p) => p.title), ['gross.bin'])
+  await ben.sync()
+  assert.equal(ben.get('sec').title, 'trotzdem')
+})
+
+test('Eine ungültige Änderung hält die anderen nicht auf und wird erst nach der nächsten Änderung neu versucht', async (t) => {
+  const { anna, ben } = await setup(t)
+  anna.set('page', { title: 'x'.repeat(1500) })
+  anna.set('sec', { title: 'gültig' })
+  anna.set('row', { title: 'auch' })
+  const r = await anna.team.run()
+  assert.deepEqual(r.problems.map((p) => p.id), [NB])
+  await ben.sync()
+  assert.deepEqual([ben.get('sec').title, ben.get('row').title, ben.get('page').title], ['gültig', 'auch', 'Neustart'])
+  anna.requests.length = 0
+  assert.equal((await anna.team.run()).problems.length, 1)
+  assert.ok(!anna.requests.some((x) => x.startsWith('POST') && x.endsWith('/changes')))
+  anna.set('page', { title: 'kürzer' })
+  await anna.sync()
+  await ben.sync()
+  assert.equal(ben.get('page').title, 'kürzer')
+})
+
+test('Inhaber wechselt: der bisherige behält „Verwalten“', async (t) => {
+  const { anna, ben, equal } = await setup(t)
+  await anna.team.api('PUT', `/api/notebooks/${NB}/owner`, { user: 'ben' })
+  await equal()
+  assert.deepEqual([(await anna.team.list())[0].is_owner, (await anna.team.list())[0].level, (await ben.team.list())[0].is_owner], [0, 'manage', 1])
+  await assert.rejects(anna.team.end(NB), /Nur der Inhaber/)
+  assert.ok(anna.get('page'))
+})
+
+// Viele zufällige Änderungen auf drei PCs mit seltenem Abgleich. Ohne Löschen (gerade Läufe) muss außerdem jeder Text
+// noch da sein, den niemand bewusst überschrieben hat
+test('Zufallstest: alle PCs kommen auf denselben Stand, jeder geschriebene Text existiert noch', async (t) => {
+  for (const seed of (process.env.SEEDS ?? '1 2 3 4').split(' ').map(Number)) {
+    const { anna, ben, pc, share, equal } = await setup(t)
+    const carla = await pc('carla', 'Carla')
+    await share('carla', 'edit')
+    await carla.sync()
+    let x = seed * 7919
+    const rnd = (n) => ((x = (x * 48271) % 2147483647), x % n)
+    const pick = (list) => list[rnd(list.length)]
+    let n = 0
+    const deleting = seed % 2 === 1
+    const written = new Set()
+    const replaced = new Set()
+    const text = (c) => {
+      written.add(`Text ${c.who} ${++n}`)
+      return `Text ${c.who} ${n}`
+    }
+    for (let step = 0; step < 120; step++) {
+      const c = pick([anna, ben, carla])
+      const nodes = c.all("deleted_at IS NULL AND kind IN ('page', 'row', 'section')")
+      const node = pick(nodes)
+      const below = (id, above) => (id === above ? true : id ? below(c.get(id)?.parent_id, above) : false)
+      const places = c.all("deleted_at IS NULL AND kind IN ('section', 'page')").filter((p) => node && !below(p.id, node.id))
+      const what = rnd(10)
+      if (what < 3 && node) {
+        replaced.add(node.body)
+        c.set(node.id, { body: text(c) })
+      } else if (what === 9 && deleting && node && rnd(2)) rnd(2) ? c.purge(node.id) : c.set(node.id, { deleted_at: '2026-01-01' })
+      else if (what < 4 && node) c.set(node.id, { title: `Titel ${n++}` })
+      else if (what < 5 && places.length) c.add(`s${seed}-${n++}`, 'page', pick(places).id, 'Neu', { body: text(c) })
+      else if (what < 6 && node?.kind === 'page' && places.length) c.set(node.id, { parent_id: pick(places).id })
+      else if (what < 7 && c.get('list') && !c.get('list').deleted_at) c.add(`r${seed}-${n++}`, 'row', 'list', 'Punkt', { props: JSON.stringify({ nr: c.all("kind = 'row'").length + 1 }) })
+      else if (rnd(3)) await c.sync()
+    }
+    const tree = await equal(anna, ben, carla)
+    if (!deleting) for (const w of written) assert.ok(replaced.has(w) || tree.some((r) => r.body === w), `Lauf ${seed}: ${w} fehlt`)
+    const nrs = tree.filter((r) => r.kind === 'row').map((r) => r.props.nr)
+    assert.equal(new Set(nrs).size, nrs.length, 'Nummern doppelt')
+  }
+})

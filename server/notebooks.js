@@ -52,7 +52,7 @@ const list = (db) => db.prepare(`SELECT *, ${OWNER} FROM notebooks WHERE ended_a
 export function status(db, me, known = []) {
   if (!Array.isArray(known) || known.length > 1000) throw bad('Ungültige Liste')
   const notebooks = list(db).map((nb) => ({ nb, level: levelOf(db, me, nb) })).filter((x) => x.level)
-    .map(({ nb, level }) => ({ id: nb.id, title: nb.title, rev: nb.rev, level, owner: nb.ownerName, isOwner: nb.owner_id === me.id }))
+    .map(({ nb, level }) => ({ id: nb.id, title: nb.title, cursor: cursorAt(db, nb.id, nb.rev), level, owner: nb.ownerName, isOwner: nb.owner_id === me.id }))
   const missing = {}
   for (const id of known) {
     if (typeof id !== 'string' || notebooks.some((n) => n.id === id)) continue
@@ -315,7 +315,7 @@ function applyOp(db, me, nb, op, device) {
 
   // Zwei haben offline dieselbe LOP-Nummer vergeben: wer später kommt, bekommt die nächste freie
   const nr = n.kind === 'row' ? json(n.props)?.nr : null
-  if (Number.isSafeInteger(nr) && (!old || json(old.props)?.nr !== nr || old.parent_id !== n.parent_id)) {
+  if (Number.isSafeInteger(nr) && (!old || old.gone || json(old.props)?.nr !== nr || old.parent_id !== n.parent_id)) {
     const list = find(n.parent_id)
     const used = db.prepare("SELECT json_extract(props, '$.nr') AS nr FROM nodes WHERE notebook_id = ? AND parent_id = ? AND id <> ? AND kind = 'row' AND gone = 0 AND props IS NOT NULL").all(nb.id, n.parent_id, n.id).map((r) => r.nr).filter(Number.isSafeInteger)
     const config = json(list.config) ?? {}
@@ -390,7 +390,7 @@ const ATTACHMENT = new RegExp(`^anhaenge/${UUID}/([^<>:"/\\\\|?*\\[\\]\\x00-\\x1
 export function checkPath(path) {
   const name = ATTACHMENT.exec(path ?? '')?.[1]
   const reserved = /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i
-  if (!IMAGE.test(path ?? '') && !(name && !/^[. ]|[. ]$/.test(name) && !reserved.test(name))) throw bad('Ungültiger Dateipfad')
+  if (!IMAGE.test(path ?? '') && !(name && !/^ |[. ]$/.test(name) && !reserved.test(name))) throw bad('Ungültiger Dateipfad')
   return path
 }
 
@@ -416,7 +416,8 @@ const HOLD = 45_000
 const editing = new Map() // "<Notizbuch>/<Seite>" → { user, device, name, until }; nur im Speicher, läuft von selbst ab
 
 // Die App meldet sich alle 15 s; gehört die Seite gerade jemand anderem, nennt die Antwort den Namen
-export function holdPage(db, me, id, { node, device, release = false }, time = Date.now()) {
+// check fragt nur, ohne die Seite zu belegen
+export function holdPage(db, me, id, { node, device, release = false, check = false }, time = Date.now()) {
   need(db, me, id, 'edit')
   if (!text(64)(node) || !text(64)(device)) throw bad('Ungültige Seite')
   for (const [k, h] of editing) if (h.until < time) editing.delete(k)
@@ -428,6 +429,7 @@ export function holdPage(db, me, id, { node, device, release = false }, time = D
     return { holder: null }
   }
   if (held && !mine) return { holder: held.name }
+  if (check) return { holder: null }
   if (!db.prepare('SELECT 1 FROM nodes WHERE notebook_id = ? AND id = ?').get(id, node)) return { holder: null }
   editing.set(key, { user: me.id, device, name: me.name, until: time + HOLD })
   return { holder: null }

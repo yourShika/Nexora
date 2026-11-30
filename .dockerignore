@@ -6,6 +6,7 @@
 src/*
 !src/tokens.css
 !src/Select.jsx
+!src/Shares.jsx
 !src-tauri/
 src-tauri/*
 !src-tauri/icons/

@@ -72,7 +72,7 @@ export default function History({ nodeId, current, onRestore, onClose }) {
               ) : (
                 <li key={`a${v.id}`} className="flex items-start gap-2 px-2 py-1.5 text-sm">
                   <PencilSimpleLine size={14} className="mt-0.5 shrink-0 text-faint" />
-                  <span className="min-w-0 flex-1 text-muted">{v.text}</span>
+                  <span className="min-w-0 flex-1 text-muted">{v.author && <span className="font-medium text-text">{v.author}: </span>}{v.text}</span>
                   <time className="shrink-0 text-xs text-faint">{when(v.created_at)}</time>
                 </li>
               ),

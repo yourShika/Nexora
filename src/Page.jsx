@@ -16,6 +16,7 @@ import { PropsPanel } from './Props.jsx'
 import Select from './Select.jsx'
 import { DateField } from './DatePicker.jsx'
 import { LiveTranscript, useLivePage } from './Speech.jsx'
+import { useHolder } from './team.js'
 
 export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove, fields, db: parentDb, onAddOption, flushRef, onWindow, windowed, onFollowUp, onPrint }) {
   const [body, setBody] = useState(null)
@@ -56,13 +57,22 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
     }
   }, [node.id])
 
+  // Team-Notizbuch: nur lesen, oder jemand anderes schreibt gerade
+  const book = app.team?.of(node.id)
+  const [holder, typed] = useHolder(book && book.level !== 'read' && !book.problem ? book.id : null, node.id)
+  const readOnly = !!node.locked || book?.level === 'read'
+  const fixed = readOnly || !!holder
+  const fixedRef = useRef(fixed)
+  fixedRef.current = fixed
+
   const outsideRef = useRef(false) // von außen geändert, während du schreibst: nicht automatisch drüber speichern
   const queue = useCallback((fields) => {
+    if ('body' in fields) typed()
     Object.assign(pending.current, fields)
     setStatus('saving')
     clearTimeout(timer.current)
     if (!outsideRef.current) timer.current = setTimeout(flush, 400)
-  }, [flush])
+  }, [flush, typed])
 
   useEffect(() => {
     let alive = true
@@ -107,7 +117,7 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
   useEffect(() => {
     const onExtern = (e) => {
       if (e.detail !== node.id || outsideRef.current) return
-      if (!Object.keys(pending.current).length && !editor.current?.isFocused) return loadOutside()
+      if (!Object.keys(pending.current).length && (!editor.current?.isFocused || fixedRef.current)) return loadOutside()
       // shortcut: was in den 2 s bis zur Abfrage schon gespeichert wurde, überschreibt die fremde Fassung; wer das braucht, vergleicht updated_at beim Speichern
       outsideRef.current = true
       clearTimeout(timer.current)
@@ -181,6 +191,7 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
           <Star size={16} weight={node.favorite ? 'fill' : 'regular'} className={node.favorite ? 'text-accent' : ''} />
         </IconButton>
         {node.locked ? <LockSimple size={16} weight="fill" className="text-accent" aria-label="Gesperrt" /> : null}
+        {book?.level === 'read' && <span className="rounded bg-hover px-1.5 py-0.5 text-xs text-muted">Nur lesen</span>}
         {node.template ? <span className="rounded bg-accent-soft px-1.5 py-0.5 text-xs text-accent">Vorlage</span> : null}
         {windowed && (
           <IconButton label={windowed.pinned ? 'Nicht mehr im Vordergrund' : 'Immer im Vordergrund'} onClick={windowed.onPin}>
@@ -216,7 +227,7 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
             {free && (
               <MenuItem icon={reading ? FrameCorners : Article} onClick={toggleReading}>{reading ? 'Original-Anordnung zeigen' : 'Als fließende Seite lesen'}</MenuItem>
             )}
-            {node.kind === 'page' && !node.locked && body !== null && (
+            {node.kind === 'page' && !fixed && body !== null && (
               <MenuItem icon={free ? Article : FrameCorners} onClick={() => (setMenu(null), replace(free ? toFlow(latest ?? body) : toFree(latest ?? body)))}>
                 {free ? `In normale Seite umwandeln${hasInk(latest ?? body) ? ' (Zeichnung entfällt)' : ''}` : 'In freie Seite umwandeln'}
               </MenuItem>
@@ -242,13 +253,18 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
         </div>
       )}
 
+      {holder && (
+        <p role="status" className="mx-5 mb-2 flex items-center gap-2 rounded-md border border-line bg-hover px-3 py-1.5 text-sm">
+          <PencilSimple size={16} className="shrink-0 text-accent" aria-hidden /> Der Text wird gerade von {holder} bearbeitet. Du kannst weiterschreiben, sobald die Seite frei ist.
+        </p>
+      )}
       <Cover node={node} onSave={onSave} />
       <article data-page-id={node.id} className={`${free && !reading ? '' : 'mx-auto max-w-[var(--page)]'} px-6 md:px-12 ${node.cover ? 'pt-4' : 'pt-8'}`}>
         <IconRow node={node} onSave={onSave} />
         <input
           ref={mention.ref}
           autoFocus={autoFocus}
-          readOnly={!!node.locked}
+          readOnly={readOnly}
           value={title}
           placeholder="Ohne Titel"
           aria-label="Titel"
@@ -293,9 +309,9 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
         ) : livePage.live ? (
           <LiveTranscript lines={livePage.lines} loading={livePage.loading} />
         ) : free ? (
-          <FreeCanvas key={reload} body={body} editable={!node.locked} onChange={(md) => (setLatest(md), queue({ body: md }))} />
+          <FreeCanvas key={reload} body={body} editable={!fixed} onChange={(md) => (setLatest(md), queue({ body: md }))} />
         ) : (
-          <Editor key={reload} markdown={body} editable={!node.locked} onChange={(md) => (setLatest(md), queue({ body: md }), node.kind === 'row' && patchTasks(md))} onReady={onReady} />
+          <Editor key={reload} markdown={body} editable={!fixed} onChange={(md) => (setLatest(md), queue({ body: md }), node.kind === 'row' && patchTasks(md))} onReady={onReady} />
         )}
       </article>
     </div>
@@ -335,9 +351,12 @@ function RowActivity({ row }) {
   const load = useCallback(() => db.activity(row.id).then(setItems).catch(() => {}), [row.id])
   useEffect(() => {
     load()
+    addEventListener('nexora-activity', load)
+    return () => removeEventListener('nexora-activity', load)
   }, [load, row.updated_at])
 
   const changed = () => (load(), app.comments?.refresh())
+  const readOnly = app.team?.of(row.id)?.level === 'read'
   async function comment() {
     if (!text.trim()) return
     await db.addActivity(row.id, 'comment', text.trim())
@@ -353,12 +372,12 @@ function RowActivity({ row }) {
   const when = (t) => new Date(t).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
   return (
     <section aria-label="Verlauf des Punkts" className="mb-8 border-b border-line pb-5">
-      <CommentInput value={text} onChange={setText} onEnter={comment} placeholder="Kommentar schreiben, Enter speichert, Umschalt+Enter neue Zeile" aria-label="Kommentar" className="mb-3" />
+      {!readOnly && <CommentInput value={text} onChange={setText} onEnter={comment} placeholder="Kommentar schreiben, Enter speichert, Umschalt+Enter neue Zeile" aria-label="Kommentar" className="mb-3" />}
       {notes.length > 0 && (
         <ul aria-label="Kommentare" className="mb-4 space-y-2">
           {notes.map((a) => (
             <li key={a.id} className="rounded-md border-l-2 border-accent bg-accent-soft px-3 py-1.5">
-              <time className="block text-xs text-faint">{when(a.created_at)}</time>
+              <time className="block text-xs text-faint">{when(a.created_at)}{a.author && `, ${a.author}`}</time>
               <Comment a={a} rowId={row.id} onChange={changed} />
             </li>
           ))}
@@ -369,7 +388,7 @@ function RowActivity({ row }) {
         {shown.map((a) => (
           <li key={a.id} className="flex gap-3 text-sm">
             <time className="w-28 shrink-0 text-xs leading-5 text-faint">{new Date(a.created_at).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</time>
-            {a.kind === 'comment' ? <div className="min-w-0 flex-1"><Comment a={a} rowId={row.id} onChange={changed} /></div> : <span className="text-muted">{a.text}</span>}
+            {a.kind === 'comment' ? <div className="min-w-0 flex-1">{a.author && <span className="text-xs text-faint">{a.author}</span>}<Comment a={a} rowId={row.id} onChange={changed} /></div> : <span className="text-muted">{a.author && `${a.author}: `}{a.text}</span>}
           </li>
         ))}
         <li className="flex gap-3 text-sm">
@@ -415,6 +434,9 @@ function Comment({ a, rowId, onChange }) {
   const [draft, setDraft] = useState(null)
   // Enter und das folgende Blur dürfen nur einmal speichern
   const editing = useRef(false)
+  // In Team-Notizbüchern: eigene immer, fremde nur mit „Verwalten“ (prüft auch der Server)
+  const book = app.team?.of(rowId)
+  const mine = !book || (a.author ? book.level === 'manage' : book.level !== 'read')
   const start = () => ((editing.current = true), setDraft(a.text))
   async function finish(keep) {
     if (!editing.current) return
@@ -441,12 +463,16 @@ function Comment({ a, rowId, onChange }) {
         <IconButton label="Kommentar kopieren" onClick={() => navigator.clipboard.writeText(a.text).then(() => app.notice('Kommentar kopiert.'))}>
           <Copy size={14} />
         </IconButton>
-        <IconButton label="Kommentar bearbeiten" onClick={start}>
-          <PencilSimple size={14} />
-        </IconButton>
-        <IconButton label="Kommentar löschen" onClick={remove}>
-          <Trash size={14} />
-        </IconButton>
+        {mine && (
+          <>
+            <IconButton label="Kommentar bearbeiten" onClick={start}>
+              <PencilSimple size={14} />
+            </IconButton>
+            <IconButton label="Kommentar löschen" onClick={remove}>
+              <Trash size={14} />
+            </IconButton>
+          </>
+        )}
       </div>
     </div>
   )

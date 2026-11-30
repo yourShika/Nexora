@@ -279,7 +279,7 @@ test('Dateien: Rechte, Pfade, Größe, gleichzeitige Änderung, Sicherung', asyn
   assert.equal((await put(anna, PNG.replace('1111.png', '1113.png'), 'x'.repeat(1001)))[0], 413)
   const U = 'anhaenge/22222222-2222-4222-8222-222222222222/'
   for (const path of [
-    '', null, 'bilder/../nexora-server.db', 'bilder/x.png', `${U}..`, `${U}a/b`, `${U}a\\b`, `${U}a:b`, `${U}CON`, `${U}nul.txt`, `${U}ende.`, `${U}ende `, `${U}.versteckt`, `${U}x\u0000`,
+    '', null, 'bilder/../nexora-server.db', 'bilder/x.png', `${U}..`, `${U}a/b`, `${U}a\\b`, `${U}a:b`, `${U}CON`, `${U}nul.txt`, `${U}ende.`, `${U}ende `, `${U} vorn`, `${U}x\u0000`,
     `${U}${'x'.repeat(201)}`, PNG.replace('.png', '.html'), `/${PNG}`,
   ]) assert.throws(() => checkPath(path), /Ungültiger Dateipfad/, String(path))
   assert.equal((await put(anna, 'bilder/../../x', 'x'))[0], 400)
@@ -294,8 +294,12 @@ test('„Wird bearbeitet von“: eine Person je Seite, läuft von selbst ab', as
   await s.share('ben', 'edit')
   const me = (id, name) => ({ id, name, groups: [] })
   const hold = (who, device, extra = {}, time = 1000) => holdPage(s.db, me(who, who), NB, { node: 'page', device, ...extra }, time).holder
+  assert.equal(hold('anna', 'pc', { check: true }), null) // nur gefragt, nichts belegt
+  assert.equal(hold('ben', 'b'), null)
+  hold('ben', 'b', { release: true })
   assert.equal(hold('anna', 'pc'), null)
   assert.equal(hold('anna', 'pc'), null)
+  assert.equal(hold('ben', 'b', { check: true }), 'anna')
   assert.equal(hold('ben', 'b'), 'anna')
   assert.equal(hold('anna', 'laptop'), 'anna') // auch der eigene zweite PC wartet
   assert.equal(hold('ben', 'b', { release: true }), null) // fremde Sperre bleibt

@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager, State};
@@ -270,6 +270,193 @@ pub async fn team_logout(app: AppHandle, team: State<'_, Team>) -> Result<(), St
     Ok(())
 }
 
+// ---------- Team-Notizbücher ----------
+
+// offline: kein Server erreicht oder nicht angemeldet. status und code kommen vom Server
+#[derive(Debug, Default, Serialize)]
+pub struct Failure {
+    message: String,
+    status: Option<u16>,
+    code: Option<String>,
+    offline: bool,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Failure { message, ..Default::default() }
+    }
+}
+
+fn offline(message: impl ToString) -> Failure {
+    Failure { message: message.to_string(), offline: true, ..Default::default() }
+}
+
+// Das Frontend erreicht mit dem Token nur diese Pfade des eigenen Servers
+fn api_url(server: &str, path: &str) -> Result<url::Url, String> {
+    let url = url::Url::parse(&format!("{server}{path}")).map_err(|_| "Ungültiger Pfad")?;
+    let base = url::Url::parse(server).map_err(|_| "Die Adresse ist ungültig")?;
+    let rest = url.path().strip_prefix(base.path().trim_end_matches('/')).unwrap_or_default();
+    let allowed = ["/api/notebooks", "/api/people"].iter().any(|p| rest.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with('/')));
+    if url.origin() != base.origin() || !path.starts_with('/') || !allowed {
+        return Err("Ungültiger Pfad".into());
+    }
+    Ok(url)
+}
+
+async fn call(app: &AppHandle, team: &Team, method: reqwest::Method, path: &str, timeout: u64, body: Option<(&str, Vec<u8>)>) -> Result<reqwest::Response, Failure> {
+    let http = http_builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(timeout)).build().map_err(|e| e.to_string())?;
+    let (server, token) = access_token(app, team, &http).await.map_err(offline)?;
+    let mut req = http.request(method, api_url(&server, path)?).bearer_auth(token);
+    if let Some((kind, data)) = body {
+        req = req.header("content-type", kind).body(data);
+    }
+    let res = req.send().await.map_err(|e| offline(format!("Server nicht erreichbar: {e}")))?;
+    if res.status().is_success() {
+        return Ok(res);
+    }
+    let status = res.status();
+    if status == reqwest::StatusCode::UNAUTHORIZED {
+        *team.0.lock().unwrap() = None; // beim nächsten Mal einen frischen Token holen
+    }
+    let body: Value = res.json().await.unwrap_or_default();
+    Err(Failure {
+        message: body["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("Der Server meldet Fehler {}", status.as_u16())),
+        status: Some(status.as_u16()),
+        code: body["code"].as_str().map(str::to_string),
+        offline: false,
+    })
+}
+
+// body und Antwort sind JSON-Text
+#[tauri::command]
+pub async fn team_request(app: AppHandle, team: State<'_, Team>, method: String, path: String, body: Option<String>) -> Result<String, Failure> {
+    let method = match method.as_str() {
+        "GET" => reqwest::Method::GET,
+        "POST" => reqwest::Method::POST,
+        "PUT" => reqwest::Method::PUT,
+        "DELETE" => reqwest::Method::DELETE,
+        _ => return Err("Ungültige Anfrage".to_string().into()),
+    };
+    let res = call(&app, team.inner(), method, &path, 120, body.map(|b| ("application/json", b.into_bytes()))).await?;
+    res.text().await.map_err(|e| offline(format!("Verbindung abgebrochen: {e}")))
+}
+
+// "bilder/<uuid>.png" oder "anhaenge/<uuid>/<Name>" → voller Pfad im Datenordner, alles andere ist ein Fehler
+fn team_path(app: &AppHandle, path: &str) -> Result<PathBuf, String> {
+    if let Some(name) = path.strip_prefix("bilder/").filter(|n| crate::files::valid_image_name(n)) {
+        return Ok(app.path().app_config_dir().map_err(|e| e.to_string())?.join("bilder").join(name));
+    }
+    crate::attach::resolve(app, path.strip_prefix("anhaenge/").ok_or("Ungültiger Dateipfad")?)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn file_hash(file: &Path) -> Result<String, String> {
+    let mut digest = Sha256::new();
+    std::io::copy(&mut fs::File::open(file).map_err(|e| e.to_string())?, &mut digest).map_err(|e| e.to_string())?;
+    Ok(hex(&digest.finalize()))
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileState {
+    hash: String,
+    size: u64,
+    mtime: u64,
+}
+
+// known: letzter bekannter Stand; sind Größe und Änderungszeit gleich, wird nicht neu gelesen
+fn file_state(file: &Path, known: Option<&FileState>) -> Result<Option<FileState>, String> {
+    let meta = match fs::metadata(file) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    };
+    let mtime = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_millis() as u64);
+    let hash = match known {
+        Some(k) if k.size == meta.len() && k.mtime == mtime => k.hash.clone(),
+        _ => file_hash(file)?,
+    };
+    Ok(Some(FileState { hash, size: meta.len(), mtime }))
+}
+
+#[tauri::command(async)]
+pub fn team_file_stat(app: AppHandle, path: String, known: Option<FileState>) -> Result<Option<FileState>, Failure> {
+    Ok(file_state(&team_path(&app, &path)?, known.as_ref())?)
+}
+
+fn file_api(id: &str, path: &str, base: Option<&str>) -> String {
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    query.append_pair("path", path);
+    if let Some(b) = base {
+        query.append_pair("base", b);
+    }
+    format!("/api/notebooks/{id}/files?{}", query.finish())
+}
+
+// base: Fassung auf dem Server, die hier bekannt ist.
+// shortcut: die Datei (höchstens 200 MB) wird zum Hochladen ganz gelesen, Streamen lohnt erst bei größeren
+#[tauri::command]
+pub async fn team_file_upload(app: AppHandle, team: State<'_, Team>, id: String, path: String, base: Option<String>) -> Result<Value, Failure> {
+    let file = team_path(&app, &path)?;
+    let data = tauri::async_runtime::spawn_blocking(move || fs::read(file)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    let res = call(&app, team.inner(), reqwest::Method::PUT, &file_api(&id, &path, base.as_deref()), 900, Some(("application/octet-stream", data))).await?;
+    res.json().await.map_err(offline)
+}
+
+// Erst vollständig und geprüft an ihren Platz, und nur, wenn dort noch die erwartete Fassung liegt (replace, null = keine)
+#[tauri::command]
+pub async fn team_file_download(app: AppHandle, team: State<'_, Team>, id: String, path: String, hash: String, replace: Option<String>) -> Result<FileState, Failure> {
+    let file = team_path(&app, &path)?;
+    let part = app.path().app_config_dir().map_err(|e| e.to_string())?.join("team-download.tmp");
+    let mut res = call(&app, team.inner(), reqwest::Method::GET, &file_api(&id, &path, None), 900, None).await?;
+    let result: Result<FileState, Failure> = async {
+        let mut out = fs::File::create(&part).map_err(|e| e.to_string())?;
+        let mut digest = Sha256::new();
+        while let Some(chunk) = res.chunk().await.map_err(|e| offline(format!("Verbindung abgebrochen: {e}")))? {
+            digest.update(&chunk);
+            out.write_all(&chunk).map_err(|e| e.to_string())?;
+        }
+        out.sync_all().map_err(|e| e.to_string())?;
+        drop(out);
+        if hex(&digest.finalize()) != hash {
+            return Err("Die Datei kam nicht vollständig an oder wurde gerade geändert".to_string().into());
+        }
+        if file_state(&file, None)?.map(|s| s.hash) != replace {
+            return Err("Die Datei wurde hier gerade geändert".to_string().into());
+        }
+        fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
+        fs::rename(&part, &file).map_err(|e| format!("Die Datei lässt sich nicht ersetzen (vielleicht ist sie gerade geöffnet): {e}"))?;
+        Ok(file_state(&file, None)?.ok_or_else(|| "Die Datei fehlt".to_string())?)
+    }
+    .await;
+    let _ = fs::remove_file(&part);
+    result
+}
+
+// Eigene Fassung einer geänderten Datei an einem neuen Platz sichern; überschreibt nie
+#[tauri::command(async)]
+pub fn team_file_copy(app: AppHandle, from: String, to: String) -> Result<(), Failure> {
+    let (from, to) = (team_path(&app, &from)?, team_path(&app, &to)?);
+    let mut source = fs::File::open(from).map_err(|e| e.to_string())?;
+    fs::create_dir_all(to.parent().unwrap()).map_err(|e| e.to_string())?;
+    let mut out = fs::File::create_new(&to).map_err(|e| e.to_string())?;
+    std::io::copy(&mut source, &mut out).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// Nach Entzug des Zugriffs; welche Dateien sonst nirgends vorkommen, prüft teamsync.js
+#[tauri::command]
+pub fn team_file_remove(app: AppHandle, path: String) -> Result<(), Failure> {
+    let file = team_path(&app, &path)?;
+    fs::remove_file(&file).map_err(|e| e.to_string())?;
+    if path.starts_with("anhaenge/") {
+        let _ = fs::remove_dir(file.parent().unwrap()); // nur wenn leer
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -286,6 +473,32 @@ mod tests {
         assert!(server_url("http://nexora.firma.local").is_err());
         assert!(server_url("http://localhost:8093").is_ok());
         assert!(server_url("kein url").is_err());
+    }
+
+    #[test]
+    fn nur_erlaubte_pfade_am_eigenen_server() {
+        let ok = |p| api_url("https://nexora.firma.local", p).map(|u| u.to_string());
+        assert_eq!(ok("/api/notebooks/nb-1/changes?since=0").unwrap(), "https://nexora.firma.local/api/notebooks/nb-1/changes?since=0");
+        assert!(ok("/api/notebooks").is_ok() && ok("/api/people").is_ok());
+        assert!(api_url("https://firma.local/nexora", "/api/people").is_ok());
+        for p in ["/api/admin/users", "/api/notebooks/../admin/users", "/api/notebooks/%2e%2e/admin/users", "/api/notebooksx", "@boese.test/api/notebooks", ".boese.test/api/notebooks", "/api/me", "//api/notebooks"] {
+            assert!(ok(p).is_err(), "{p}");
+        }
+        assert_eq!(file_api("nb-1", "anhaenge/x/Plan & Übersicht.xlsx", Some("abc")), "/api/notebooks/nb-1/files?path=anhaenge%2Fx%2FPlan+%26+%C3%9Cbersicht.xlsx&base=abc");
+    }
+
+    #[test]
+    fn dateistand() {
+        let file = std::env::temp_dir().join(format!("nexora-team-{}.txt", random(8)));
+        assert_eq!(file_state(&file, None).unwrap(), None);
+        fs::write(&file, "abc").unwrap();
+        let s = file_state(&file, None).unwrap().unwrap();
+        assert_eq!(s.hash, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        // Gleiche Größe und Zeit: der bekannte Wert gilt ohne neues Lesen, sonst wird neu gerechnet
+        let known = FileState { hash: "bekannt".into(), ..s.clone() };
+        assert_eq!(file_state(&file, Some(&known)).unwrap().unwrap().hash, "bekannt");
+        assert_eq!(file_state(&file, Some(&FileState { size: 9, ..known })).unwrap().unwrap(), s);
+        fs::remove_file(&file).unwrap();
     }
 
     #[test]

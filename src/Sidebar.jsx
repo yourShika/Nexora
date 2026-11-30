@@ -1,13 +1,14 @@
 import { useCallback, useRef, useState } from 'react'
 import {
   AppWindow, ArrowCircleUp, ArrowsLeftRight, FileArrowDown, FileArrowUp, FolderSimplePlus, BookOpenText, Briefcase, ChartBar, House, LockSimpleOpen, ArrowsClockwise, LinkBreak, PlugsConnected, CalendarBlank, CaretRight, CheckSquare, Code, DotsThree, DownloadSimple, Export, FileText, FolderSimple, FrameCorners, GearSix, Lightning, ListChecks, MagnifyingGlass, Notebook, PencilSimple, PencilSimpleLine, Plus,
-  Browsers, Compass, LockSimple, Microphone, PushPin, SidebarSimple, Sparkle, Stamp, Star, Table, Timer, Trash, Tray, Warning, Wrench,
+  Browsers, Compass, LockSimple, Microphone, PushPin, SidebarSimple, Sparkle, Stamp, Star, Table, Timer, Trash, Tray, UsersThree, Warning, Wrench, CloudSlash,
 } from '@phosphor-icons/react'
 import Menu, { MenuItem } from './Menu.jsx'
 import { NODE_DRAG } from './tabs.js'
 import { useApp } from './ctx.js'
 import { DEFAULT_LOOK, setLook, useLook } from './theme.js'
 import { initials } from './people.js'
+import { teamText } from './team.js'
 import AppIcon from './AppIcon.jsx'
 
 export const COLORS = {
@@ -32,6 +33,7 @@ export default function Sidebar({ tree, area, favorites, counts, current, expand
   const [menu, setMenu] = useState(null)
   const [importMenu, setImportMenu] = useState(null)
   const templates = useApp()?.templates ?? []
+  const team = useApp()?.team
 
   const openMenu = (e, node) => {
     e.preventDefault()
@@ -241,7 +243,8 @@ export default function Sidebar({ tree, area, favorites, counts, current, expand
           </MenuItem>
           <MenuItem icon={Browsers} onClick={run(() => actions.openTab(m.id))}>In neuem Reiter öffnen</MenuItem>
           <MenuItem icon={PushPin} onClick={run(() => actions.pinPage(m.id))}>{actions.isPinned(m.id) ? 'Reiter lösen' : 'Als Reiter anpinnen'}</MenuItem>
-          {m.kind === 'notebook' && (
+          {m.kind === 'notebook' && m.area !== 'privat' && <MenuItem icon={UsersThree} onClick={run(() => actions.share(m.id))}>Teilen …</MenuItem>}
+          {m.kind === 'notebook' && !team?.books.has(m.id) && (
             <MenuItem icon={ArrowsLeftRight} onClick={run(() => actions.moveArea(m.id))}>{m.area === 'privat' ? 'In den Bereich Arbeit' : 'In den Bereich Privat'}</MenuItem>
           )}
           {m.kind === 'notebook' && m.config?.onenote && (
@@ -255,6 +258,7 @@ export default function Sidebar({ tree, area, favorites, counts, current, expand
           )}
           {m.kind === 'notebook' &&
             !m.config?.onenote &&
+            !team?.books.has(m.id) &&
             (m.config?.obsidian?.root ? (
               <MenuItem icon={LinkBreak} onClick={run(() => actions.disconnectVault(m.id))}>Obsidian-Verbindung lösen</MenuItem>
             ) : (
@@ -363,6 +367,7 @@ function Row({ node, depth, ctx }) {
               {node.title || 'Ohne Titel'}
             </span>
             <OneNoteMark node={node} />
+            <TeamMark node={node} />
           </button>
         )}
         <span className="hidden shrink-0 items-center group-focus-within:flex group-hover:flex">
@@ -465,6 +470,20 @@ function UserButton({ current, actions }) {
 const ago = (iso) => {
   const min = Math.round((Date.now() - Date.parse(iso)) / 60e3)
   return min < 1 ? 'gerade eben' : min < 60 ? `vor ${min} Min.` : min < 24 * 60 ? `vor ${Math.round(min / 60)} Std.` : new Date(iso).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' })
+}
+// Team-Notizbuch: mit wem, Stand des Abgleichs, ohne Verbindung oder mit Störung ein anderes Zeichen
+function TeamMark({ node }) {
+  const team = useApp()?.team
+  const book = team?.books.get(node.id)
+  if (!book) return null
+  const bad = book.problem || team.problems.some((p) => p.id === node.id)
+  const title = `Team-Notizbuch${book.is_owner ? '' : ` von ${book.owner || 'unbekannt'}`}${book.level === 'read' ? ', nur lesen' : ''}. ${teamText(book, team.error)}${bad && !book.problem ? ' Es gibt eine Störung, mehr unter „Teilen …“.' : ''}`
+  const Icon = bad ? Warning : team.error ? CloudSlash : UsersThree
+  return (
+    <span title={title} aria-label={title} className={`ml-auto shrink-0 ${bad ? 'text-danger' : 'text-faint'}`}>
+      <Icon size={13} />
+    </span>
+  )
 }
 function OneNoteMark({ node }) {
   const run = useApp()?.oneNoteRun

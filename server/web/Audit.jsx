@@ -3,11 +3,12 @@ import { useEffect, useRef, useState } from 'react'
 import { api } from './api.js'
 import { Button, dateTime, Field, LoadError, Loading, Note, Page } from './ui.jsx'
 
-const AREAS = [['', 'Alle Bereiche'], ['user', 'Benutzer'], ['invite', 'Einladungen'], ['settings', 'Einstellungen'], ['backup', 'Sicherung']]
+const AREAS = [['', 'Alle Bereiche'], ['user', 'Benutzer'], ['invite', 'Einladungen'], ['notebook', 'Notizbücher'], ['settings', 'Einstellungen'], ['backup', 'Sicherung']]
 const ACTIONS = {
   'user.bootstrap': 'Erster Administrator', 'user.join': 'Zugang erhalten', 'user.role': 'Rolle geändert', 'user.status': 'Zugang geändert',
   'invite.create': 'Einladung erstellt', 'invite.resend': 'Einladung erneut gesendet', 'invite.revoke': 'Einladung beendet',
   'invite.accept': 'Einladung angenommen', 'invite.pending': 'Einladung mit anderem Konto angenommen', 'invite.confirm': 'Einladung bestätigt',
+  'notebook.create': 'Notizbuch geteilt', 'notebook.end': 'Teilen beendet', 'notebook.share': 'Recht geändert', 'notebook.owner': 'Inhaber gewechselt',
   'settings.access': 'Einstellung geändert', 'settings.smtp': 'Einstellung geändert', 'settings.backup': 'Einstellung geändert',
   'settings.mailtest': 'Testmail', 'backup.run': 'Sicherung',
 }
@@ -57,7 +58,7 @@ export default function Audit() {
         <Field label="Suchen" type="search" autoComplete="off" value={q} onChange={(e) => setQ(e.target.value)} />
       </div>
       {error ? <LoadError error={error} onRetry={load} /> : !page ? <Loading rows={6} /> : page.entries.length === 0 ? (
-        <p className="text-muted">{area || q ? 'Kein Eintrag passt zu diesem Filter.' : 'Noch keine Einträge. Hier erscheinen Änderungen an Benutzern, Einladungen und Einstellungen.'}</p>
+        <p className="text-muted">{area || q ? 'Kein Eintrag passt zu diesem Filter.' : 'Noch keine Einträge. Hier erscheinen Änderungen an Benutzern, Einladungen, Notizbuch-Rechten und Einstellungen.'}</p>
       ) : (
         <>
           <ul>

@@ -184,6 +184,7 @@ export function TeamSection() {
     try {
       await db.setSetting('team-server', server.trim())
       setStatus(await invoke('team_login', { server }))
+      dispatchEvent(new Event('nexora-team')) // gleich abgleichen
     } catch (e) {
       setError(String(e))
     } finally {
