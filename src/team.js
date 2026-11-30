@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { emit, listen } from '@tauri-apps/api/event'
-import { sql } from './db.js'
+import { EMPTY, seeAssigned, takeAssigned } from './assigned.js'
+import { getSetting, setSetting, sql } from './db.js'
 import { textCodec } from './codec.js'
 import { openLive } from './livetext.js'
 import { createTeamSync } from './teamsync.js'
@@ -153,6 +154,99 @@ export function useTeam(main, onReport) {
 
 // Das Hauptfenster gleicht gleich ab
 export const syncSoon = () => emit('team-now').catch(() => {})
+
+// ---------- Zuweisen ----------
+
+// Wer in einem Notizbuch zuständig sein kann: Notizbuch → [{ id, name, label }]. Gespeichert, damit die Auswahl auch
+// ohne Verbindung geht. Server vor 0.59.0 kennen die Abfrage nicht, dann bleibt es bei freien Namen
+const MEMBERS = 'team-mitglieder'
+let members = {}
+const asked = new Map()
+const membersLoaded = getSetting(MEMBERS).then((p) => (members = { ...JSON.parse(p || '{}'), ...members })).catch(() => {})
+export const membersOf = (id) => members[id] ?? []
+
+// Höchstens einmal je Minute fragen
+export async function refreshMembers(id) {
+  await membersLoaded
+  if (Date.now() - (asked.get(id) ?? 0) < 60_000) return
+  asked.set(id, Date.now())
+  try {
+    const list = (await team.api('GET', `/api/notebooks/${encodeURIComponent(id)}/members`)).members
+    if (JSON.stringify(list) === JSON.stringify(members[id])) return
+    members = { ...members, [id]: list }
+    await setSetting(MEMBERS, JSON.stringify(members))
+  } catch {
+    asked.delete(id) // beim nächsten Mal wieder versuchen, bis dahin gilt die gespeicherte Liste
+  }
+}
+
+// Hauptfenster: Listen aktuell halten, damit auch „@Name“ in der Kurzeingabe trifft, und die von beendeten Notizbüchern löschen
+export function useMembers(on, books) {
+  const key = [...books.values()].filter((b) => !b.problem && b.level !== 'read').map((b) => b.id).join()
+  useEffect(() => {
+    if (!on) return
+    const ids = key.split(',').filter(Boolean)
+    const run = async () => {
+      await membersLoaded
+      if (Object.keys(members).some((id) => !books.has(id))) {
+        members = Object.fromEntries(Object.entries(members).filter(([id]) => books.has(id)))
+        await setSetting(MEMBERS, JSON.stringify(members)).catch(() => {})
+      }
+      for (const id of ids) await refreshMembers(id)
+    }
+    run()
+    const timer = setInterval(run, 10 * 60_000)
+    return () => clearInterval(timer)
+  }, [on, key]) // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+// „Dir zugewiesen“. Den Stand hält das Hauptfenster (Einstellung "team-zugewiesen"), andere Fenster zeigen ihn und geben
+// Gesehenes weiter. Was ohne Verbindung gesehen wird, geht beim nächsten Abgleich an den Server.
+// onNews(Liste) bei neuen Zuweisungen, nicht für die erste Antwort nach dem Start: die steht nur im Eingang
+const ASSIGNED = 'team-zugewiesen'
+export function useAssigned(main, onNews) {
+  const [state, setState] = useState(EMPTY)
+  const now = useRef(null) // null, bis die Einstellung gelesen ist
+  const first = useRef(true)
+  const news = useRef(onNews)
+  news.current = onNews
+  const show = useCallback((s) => setState((now.current = s)), [])
+  const put = useCallback((s) => {
+    if (JSON.stringify(s) === JSON.stringify(now.current)) return
+    show(s)
+    setSetting(ASSIGNED, JSON.stringify(s)).catch(() => {})
+    emit('team-assigned', s).catch(() => {})
+  }, [show])
+  const send = useCallback(() => {
+    const items = (now.current?.seen ?? []).slice(0, 200).map(({ notebook, node, at }) => ({ notebook, node, at }))
+    if (items.length) team.api('POST', '/api/notebooks/seen', { items }).catch(() => {})
+  }, [])
+  const see = useCallback((items) => {
+    if (!items.length) return
+    if (!main) return emit('team-see', items).catch(() => {})
+    put(seeAssigned(now.current ?? EMPTY, items))
+    send()
+  }, [main, put, send])
+  // Antwort des Servers aus dem Abgleich übernehmen
+  const take = useCallback((me, list) => {
+    if (!now.current || !me) return
+    const r = takeAssigned(now.current, list)
+    put({ ...r.state, me })
+    if (r.news.length && !first.current) news.current(r.news)
+    first.current = false
+    send()
+  }, [put, send])
+  useEffect(() => {
+    let alive = true
+    getSetting(ASSIGNED).then((p) => ({ ...EMPTY, ...JSON.parse(p || '{}') })).catch(() => EMPTY).then((s) => alive && !now.current && show(s))
+    const off = main ? listen('team-see', (e) => see(e.payload)) : listen('team-assigned', (e) => show(e.payload))
+    return () => {
+      alive = false
+      off.then((f) => f())
+    }
+  }, [main, see, show])
+  return { list: state.list, me: state.me, see, take }
+}
 
 // Diese Seite gemeinsam bearbeiten. live: undefined = wird vorbereitet, null = geht nicht (dann gilt useHolder),
 // sonst siehe openLive. before() speichert vorher, was noch aussteht; onReload() lädt die Seite neu

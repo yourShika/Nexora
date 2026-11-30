@@ -145,6 +145,15 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
   - Tests: `teamtext.test.js`, `livetext.test.js` und `server/live.test.js` mit mehreren PCs gegen den echten Server, dazu die Zufallsläufe. Den Weg Markdown → Text → Markdown habe ich mit dem echten Editor an einer Kopie echter Daten geprüft: 92 % der Seiten sind gemeinsam bearbeitbar, der Rest wird abgelehnt, keine Seite verliert Inhalt.
   - Grenzen: Löscht jemand einen Absatz, den jemand anderes gleichzeitig ändert, gilt das Löschen. Ersetzen zwei dasselbe Wort, können sich die Buchstaben mischen. Seiten über 400.000 Zeichen bleiben beim einfachen Abgleich.
   - Dazu: Die Anmeldeseite nennt bei Fehlern die Nummer von Microsoft und einen Hinweis (`web/signin.js`).
+- **0.59.0 (Stufe 5, Schritt 6):** Kollegen zuweisen.
+  - Daten: `props.person` bleibt die Liste der Namen, `props.personIds = { Name: Konto-ID }` kommt dazu. Eine ID zählt nur, solange ihr Name dabei ist. So passt beides auch nach gleichzeitigen Änderungen und mit älteren Apps zusammen. `SYNC` bleibt auf 2.
+  - Verknüpfen: `linkPeople` in `App.jsx` (Speichern, Anlegen, Zuteilen, Checklisten, Regeln) mit `withIds` aus `assigned.js`. Nur neu eingetragene Namen werden zum Konto, ein mitgebrachtes Konto geht vor dem Namen.
+  - Auswahl: `GET /api/notebooks/:id/members` ab „Bearbeiten“, aktive Konten mit Zugriff, über die beim Anmelden gespeicherten Gruppen. Gleiche Namen werden mit der Mailadresse unterschieden. Die App speichert die Liste (Einstellung `team-mitglieder`), damit die Auswahl auch offline geht.
+  - Eingang: `server/assign.js` mit der Tabelle `assignments` (Server-Migration 5). Die Statusantwort enthält die offenen Zuweisungen und weckt die Person sofort. `POST /api/notebooks/seen` prüft auch den Zeitpunkt, darum bleibt eine neue Zuweisung offen, wenn ein altes „Gesehen“ zu spät kommt. Die App speichert ihren Stand unter `team-zugewiesen` und reicht Gesehenes nach.
+  - Geöffnet zählt nur als gesehen, wenn das Fenster im Vordergrund ist. Die erste Antwort nach dem Start löst keine Windows-Meldung aus.
+  - Filter: `forMe` in `App.jsx` für Heute, Erinnerungen und Outlook. Erinnerungen und Outlook warten, bis die Team-Notizbücher geladen sind.
+  - Tests: `assigned.test.js`, `server/assign.test.js` und ein Ablauf mit drei PCs in `teamsync.test.js`.
+  - Grenzen: Umbenennen und Entfernen unter Einstellungen → Personen gilt auch in bearbeitbaren Team-Listen, also für alle (steht jetzt dort). Wer sich noch nie am Server angemeldet hat, steht nicht in der Auswahl. Neue Entra-Gruppen zählen erst nach der nächsten Anmeldung am Server.
 - Offen in Stufe 4: OneNote zurückschreiben (nach Test des Lesens durch den Nutzer); Outlook-Termine in der Zeitleiste; bei Umstieg auf das neue Outlook auf Graph wechseln
 
 ## Stufe 5 – Team (Plan, abgestimmt am 2026-10-29, erweitert am 2026-11-30)
@@ -156,6 +165,10 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 - **Bearbeiten:** gleichzeitig wie Google Docs (Cursor der anderen sichtbar) für normale Seiten, Codeblöcke und eingebettete Listen. Freie Seiten und Zeichnungen erst nacheinander („wird bearbeitet von X“), gleichzeitig später
 - **Offline:** Team-Bereiche auch offline lesen und bearbeiten. Text führt Yjs beim nächsten Kontakt automatisch zusammen (keine Konflikt-Kopien); bei LOP-Feldern gewinnt die letzte Änderung, der Verlauf zeigt wer
 - **Zuweisen:** Personenfeld = echte Kollegen aus Entra. Hinweis per Windows-Meldung von Nexora (sonst beim nächsten Start im Eingang); keine Mail, kein Teams
+- **Auswahl (2026-11-30):** nur Personen mit Zugriff auf das Notizbuch, die sich schon angemeldet haben; keine zusätzlichen Rechte in Entra. Freie Namen gehen weiter, ohne Meldung
+- **Team-Punkte (2026-11-30):** in Heute, Erinnerungen und Outlook zählen nur eigene und freie; Listen und Kalender zeigen alles
+- **Meldung (2026-11-30):** nur bei neuer Zuweisung durch andere, mehrere zusammengefasst
+- **Eingang (2026-11-30):** „Dir zugewiesen“ bleibt, bis es gesehen ist, auf allen PCs
 - **Fremder Code:** wurde ein Codeblock seit deinem letzten Lauf von jemand anderem geändert, zeigt Nexora vor dem Ausführen wer und den Unterschied und fragt nach
 - **Server-Code:** Ordner `server/` im Nexora-Repo auf GitHub (keine Firmendaten, alles über `.env`). Seit 2026-11-30: GitHub Actions baut das Image, Arcane lädt es fertig (vorher baute Arcane selbst)
 - **Weboberfläche (2026-11-30):** verwalten und freigeben, keine Notizen im Browser; geschrieben wird in der Desktop-App
@@ -185,7 +198,7 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 3. ✓ (0.57.0) **Team-Notizbücher** (Online 003, 007, dazu 005 für Notizbücher): vorhandenes Notizbuch teilen, Rechte vergeben (im Browser und in der App über dieselbe API); Baum, LOP-Punkte, Kommentare, Bilder und Anhänge abgleichen, auch nach Offline-Arbeit. Seitentext bis Schritt 4 nacheinander („wird bearbeitet von X“)
 4. ✓ (0.58.0) **Gemeinsam schreiben** (Online 004): normale Seiten gleichzeitig (Yjs, Cursor mit Namen und Farben), offline zusammenführen, Versionsverlauf mit Namen; freie Seiten „wird bearbeitet von X“
 5. ✓ (0.57.0, mit Schritt 3) **Bilder und Anhänge** in Team-Notizbüchern über den Server, lokal zwischengespeichert
-6. **Zuweisen:** Kollegen aus Entra im Personenfeld, zugewiesene Punkte in Heute und Eingang des Kollegen, Windows-Meldung, Verlauf mit Namen
+6. ✓ (0.59.0) **Zuweisen:** Kollegen aus Entra im Personenfeld, zugewiesene Punkte in Heute und Eingang des Kollegen, Windows-Meldung, Verlauf mit Namen
 7. **Runbooks im Team:** Nachfrage mit Unterschied bei fremd geändertem Code
 8. Später: freie Seiten und Zeichnungen gleichzeitig; weitere Abteilungen
 

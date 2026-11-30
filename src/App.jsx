@@ -49,6 +49,7 @@ import { applyCreated, applyRules, dueChanges, pruneSeen, ruleTitle } from './ru
 import { EXAMPLE_ROWS, HELP_PAGE, HELP_TITLE, SEED_BOOK, SEED_SECTION, WELCOME, tourStations } from './setup.js'
 import { getVersion } from '@tauri-apps/api/app'
 import { appConfigDir, homeDir, join } from '@tauri-apps/api/path'
+import { assignedMessage, hasAccount, isMine, renameIn, withIds } from './assigned.js'
 import { peopleList, personsOf } from './people.js'
 import { getLook, loadLook, motionOn, setLook, useLook } from './theme.js'
 import { COMMENT_DEFAULTS, dayOf, daysBetween, describe, emptyConfig, fieldsOf, formatDate, isDone, lopConfig, nextDate, shiftDate, statusField, today, toggleDone } from './fields.js'
@@ -61,7 +62,7 @@ import { buildExport, decodeText, importedPage, packNotebook, safeName, unpackNo
 import { IMAGE, planImport } from './interop.js'
 import { syncVault } from './obsidian.js'
 import ShareDialog from './Share.jsx'
-import { useTeam } from './team.js'
+import { membersOf, refreshMembers, useAssigned, useMembers, useTeam } from './team.js'
 import { setLinkData } from './Links.jsx'
 import { AppContext } from './ctx.js'
 
@@ -637,7 +638,10 @@ export default function App() {
   // Team-Notizbücher: Abgeglichenes zeigen, auch in den Seitenfenstern, und sagen, was mit eigenen Änderungen passiert ist
   const [sharing, setSharing] = useState(null)
   const teamSaid = useRef(new Set())
+  // Neue Zuweisungen als eine Windows-Meldung; alles andere steht nur im Eingang
+  const assigned = useAssigned(!windowPage, (news) => message('Nexora', assignedMessage(news)).catch(() => {}))
   const team = useTeam(!windowPage, (r) => {
+    assigned.take(r.me, r.assigned)
     if (r.touched.size || r.added.length || r.removed.length) {
       reload()
       db.nodesChanged()
@@ -664,6 +668,14 @@ export default function App() {
     if (fresh) setError(fresh)
     teamSaid.current = now
   })
+  useMembers(!windowPage && team.ready, team.books)
+  // Geöffnet und wirklich zu sehen ist gesehen: ein Punkt im verdeckten Fenster oder im Infobereich zählt nicht
+  useEffect(() => {
+    const look = () => document.hasFocus() && assigned.see(assigned.list.filter((a) => a.node === current))
+    look()
+    addEventListener('focus', look)
+    return () => removeEventListener('focus', look)
+  }, [current, assigned.list, assigned.see])
   useEffect(() => {
     const off = listen('team-touched', (e) => {
       for (const id of e.payload) dispatchEvent(new CustomEvent('nexora-extern', { detail: id }))
@@ -710,6 +722,14 @@ export default function App() {
 
   const dbOf = (row) => tree.alive.get(row.parent_id) ?? null
 
+  // Team-Notizbuch, in dem der Eintrag liegt
+  const teamBook = useCallback((id) => team.books.get(pathOf(id)[0]?.id), [team.books, pathOf])
+  // In Team-Listen zählt für Heute, Erinnerungen und Outlook nur, was mir zugewiesen oder noch frei ist
+  const forMe = useCallback((row) => {
+    const book = team.books.size ? teamBook(row.id) : null
+    return !book || isMine(row.props, { id: book.user_id, names: [profile.name, assigned.me?.name] })
+  }, [team.books, teamBook, profile.name, assigned.me?.name])
+
   // Outlook abgleichen: Fälligkeiten in den eigenen Kalender, Termine lesen. Nur das Hauptfenster
   const outlookSync = useCallback(async () => {
     const { push, read } = outlookOpts.current
@@ -747,8 +767,8 @@ export default function App() {
   }, [])
   // Alle 15 Minuten, und 10 s nachdem sich eine Fälligkeit geändert hat (oder nach dem Einschalten)
   const dueSignature = useMemo(
-    () => (outlook.push ? hash(JSON.stringify([...desiredEvents([...tree.alive.values()].filter((n) => n.kind === 'row' && tree.areaOf(n.id) !== 'privat'), (r) => tree.alive.get(r.parent_id) ?? null)])) : ''),
-    [tree, outlook.push],
+    () => (outlook.push ? hash(JSON.stringify([...desiredEvents([...tree.alive.values()].filter((n) => n.kind === 'row' && tree.areaOf(n.id) !== 'privat' && forMe(n)), (r) => tree.alive.get(r.parent_id) ?? null)])) : ''),
+    [tree, outlook.push, forMe],
   )
   useEffect(() => {
     if (windowPage) return
@@ -815,8 +835,6 @@ export default function App() {
   }
 
   // replay: Rückgängig/Wiederholen; dann kein neuer Schritt und keine Folgen (nächster Termin, Tagebuch)
-  // Team-Notizbuch, in dem der Eintrag liegt
-  const teamBook = (id) => team.books.get(pathOf(id)[0]?.id)
   // Was hier nicht geht, gleich sagen statt es erst anzuzeigen; die Datenbank (db.js) und der Server prüfen das Recht auch
   function teamDenies(id, fields) {
     const keys = Object.keys(fields)
@@ -832,6 +850,12 @@ export default function App() {
     return !!text
   }
 
+  // In Team-Listen gehört zum Namen auch das Konto. row: der Punkt, wie er bisher ist
+  function linkPeople(props, row, parentId = row?.parent_id) {
+    const book = parentId && teamBook(parentId)
+    return book ? withIds(props, row && teamBook(row.id)?.id === book.id ? row.props : null, membersOf(book.id)) : props
+  }
+
   function save(id, fields, { replay = false } = {}) {
     if (teamDenies(id, fields)) return false
     const node = tree.alive.get(id) ?? nodes.find((n) => n.id === id) // auch Gelöschte (Wiederherstellen)
@@ -844,6 +868,7 @@ export default function App() {
         if (fired.length) fields = { ...fields, props }
       }
     }
+    if (node?.kind === 'row' && fields.props && !replay) fields = { ...fields, props: linkPeople(fields.props, node, fields.parent_id) }
     if (node) logNode(node, fields)
     if (node && !replay) remember(node, fields)
     if (node?.kind === 'row' && fields.props) {
@@ -880,7 +905,7 @@ export default function App() {
       const fs = fieldsOf(list)
       const texts = new Map() // Regel → Titel der Punkte, damit viele Punkte nicht viele Meldungen ergeben
       for (const hit of dueChanges(list.config.rules, fs, tree.rows(list.id), seen, ruleContext())) {
-        if (JSON.stringify(hit.props) !== JSON.stringify(hit.row.props ?? {})) save(hit.row.id, { props: hit.props }, { replay: true })
+        if (JSON.stringify(hit.props) !== JSON.stringify(hit.row.props ?? {})) save(hit.row.id, { props: linkPeople(hit.props, hit.row) }, { replay: true })
         for (const { rule, messages } of hit.fired) {
           db.addActivity(hit.row.id, 'change', `Regel: ${ruleTitle(rule, fs)}`).catch(() => {})
           if (messages.length) texts.set(rule, { text: messages.find(Boolean) ?? '', rows: [...(texts.get(rule)?.rows ?? []), hit.row.title || 'Ohne Titel'] })
@@ -1013,7 +1038,7 @@ export default function App() {
     try {
       const list = parentId ? tree.alive.get(parentId) : null
       const rules = list ? createdProps(list, numbered(list, props)) : { props: { status: 'offen', ...props }, fired: [] }
-      const node = await db.create('row', parentId, title, { props: rules.props, area: parentId ? null : areaValue })
+      const node = await db.create('row', parentId, title, { props: linkPeople(rules.props, null, parentId), area: parentId ? null : areaValue })
       setNodes((ns) => [...ns, node])
       if (list) announce(node, list, rules.fired)
       rememberNew(node)
@@ -1106,7 +1131,7 @@ export default function App() {
     for (const [i, { title, props }] of parsed.entries()) {
       const full = { ...(sf ? { [sf.id]: sf.options[0]?.id } : {}), ...props, ...(numbering ? { nr: config.nextNr + i } : {}) }
       const rules = createdProps(list, full)
-      const row = await db.create('row', listId, title || items[i], { props: rules.props })
+      const row = await db.create('row', listId, title || items[i], { props: linkPeople(rules.props, null, listId) })
       announce(row, list, rules.fired)
       created.push(row)
     }
@@ -1652,7 +1677,7 @@ export default function App() {
     name = name.trim()
     if (!name || name === old) return
     savePeople(people.filter((p) => p.name !== old && p.name.toLowerCase() !== name.toLowerCase()).concat({ ...people.find((p) => p.name === old), name }))
-    for (const r of allRows) if (personsOf(r.props?.person).includes(old)) save(r.id, { props: { ...r.props, person: personsOf(r.props.person).map((p) => (p === old ? name : p)) } })
+    for (const r of allRows) if (personsOf(r.props?.person).includes(old)) save(r.id, { props: renameIn(r.props, old, name) })
   }
   function removePerson(name) {
     savePeople(people.filter((p) => p.name !== name))
@@ -1670,7 +1695,15 @@ export default function App() {
   const databases = [...areaAlive.values()]
     .filter((n) => n.kind === 'database')
     .map((d) => ({ ...d, title: pathOf(d.id).map((p) => p.title || 'Ohne Titel').join(' / ') }))
-  live.current = { rows: allRows, dbOf, work: allRows.filter((r) => tree.areaOf(r.id) !== 'privat') }
+  const myRows = allRows.filter(forMe)
+  const todayRows = myRows.filter(inArea)
+  // Zugewiesenes, das es hier gibt, noch offen ist und mir noch gehört (auch wenn gerade keine Verbindung besteht)
+  const assignedRows = assigned.list.map((a) => ({ ...a, row: tree.alive.get(a.node) })).filter(({ row }) => {
+    const book = row && teamBook(row.id)
+    return book && inArea(row) && hasAccount(row.props, book.user_id) && !isDone(row, fieldsOf(dbOf(row)))
+  })
+  // Erst wenn klar ist, was Team-Listen sind: sonst käme nach dem Start kurz auch Fremdes
+  live.current = team.ready && { rows: myRows, dbOf, work: myRows.filter((r) => tree.areaOf(r.id) !== 'privat') }
   // Seitenlinks brauchen den aktuellen Titel auch beim Speichern als Markdown
   const byId = new Map(nodes.map((n) => [n.id, n]))
   setLinkData({ get: (id) => byId.get(id), list: () => [...tree.alive.values()] })
@@ -1688,7 +1721,7 @@ export default function App() {
     textArea: windowPage ? tree.areaOf(windowPage) : area,
     openAiSettings: () => (setSettingsTab('ki'), actions.open('settings')),
     openTeamSettings: () => (setSettingsTab('team'), actions.open('settings')),
-    team: { ...team, of: teamBook },
+    team: { ...team, of: teamBook, members: membersOf, refreshMembers },
     openSpeechSettings: () => (setSettingsTab('sprache'), actions.open('settings')),
     areaOf: tree.areaOf,
     // Seite für eine Mitschrift: gleich mit Inhalt anlegen und öffnen
@@ -1758,8 +1791,8 @@ export default function App() {
   ]
   const t = today()
   const counts = {
-    inbox: inboxRows.filter((r) => !isDone(r, fieldsOf(null))).length,
-    today: liveRows.filter((r) => !isDone(r, fieldsOf(dbOf(r))) && [r.props?.due, r.props?.followup].some((d) => d && dayOf(d) <= t)).length,
+    inbox: inboxRows.filter((r) => !isDone(r, fieldsOf(null))).length + assignedRows.length,
+    today: todayRows.filter((r) => !isDone(r, fieldsOf(dbOf(r))) && [r.props?.due, r.props?.followup].some((d) => d && dayOf(d) <= t)).length,
   }
 
   // Drucken oder als PDF/Word speichern (mode 'print' | 'pdf' | 'word'): Seite, auf Wunsch mit allen Unterseiten
@@ -1846,11 +1879,14 @@ export default function App() {
   } else if (current === 'snippets') {
     view = <Snippets alive={areaAlive} pathOf={pathOf} onOpen={actions.open} />
   } else if (current === 'today') {
-    view = <Today rows={liveRows} dbOf={dbOf} events={shownEvents} onOpen={actions.open} onToggle={toggleRow} onFollowUp={followUp} />
+    view = <Today rows={todayRows} dbOf={dbOf} events={shownEvents} onOpen={actions.open} onToggle={toggleRow} onFollowUp={followUp} />
   } else if (current === 'inbox') {
     view = (
       <Inbox
         rows={inboxRows}
+        assigned={assignedRows}
+        onSeen={assigned.see}
+        dbOf={dbOf}
         databases={databases}
         onOpen={actions.open}
         onToggle={toggleRow}

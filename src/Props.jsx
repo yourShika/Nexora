@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useState } from 'react'
 import { ArrowSquareOut, Check, Plus, X } from '@phosphor-icons/react'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import Menu, { MenuItem } from './Menu.jsx'
 import { DatePicker, TimeInput } from './DatePicker.jsx'
 import { CHIP_COLORS, REPEATS, chipHex, dayOf, formatDate, formatNr, isLate, isToday, option, timeOf } from './fields.js'
 import { useApp } from './ctx.js'
+import { namesWith } from './assigned.js'
 import { colorOf, initials, personsOf } from './people.js'
 
 export function Chip({ color = 'grau', children }) {
@@ -94,7 +95,7 @@ export function FieldEditor({ field, value, db, onChange, onAddOption, withTime,
     case 'date':
       return <DateEditor field={field} value={value} onChange={onChange} withTime={withTime} />
     case 'person':
-      return <PersonEditor field={field} value={value} onChange={onChange} />
+      return <PersonEditor field={field} value={value} db={db} onChange={onChange} />
     case 'status':
     case 'select':
     case 'multi': {
@@ -222,17 +223,27 @@ export function PersonChip({ name }) {
   )
 }
 
-// Zuständig wählen wie Tags: eine oder mehrere Personen aus der Liste, mit Suche; ein neuer Name legt die Person an
-function PersonEditor({ field, value, onChange }) {
+// Zuständig wählen wie Tags: eine oder mehrere Personen aus der Liste, mit Suche; ein neuer Name legt die Person an.
+// In Team-Listen stehen zuerst alle mit Zugriff aufs Notizbuch (das Konto zum Namen ergänzt save() in App.jsx)
+function PersonEditor({ field, value, db, onChange }) {
   const app = useApp()
+  const book = field.id === 'person' ? app?.team?.of(db?.id)?.id : undefined
+  const [, redraw] = useState(0)
+  const members = book ? app.team.members(book) : []
   const [at, setAt] = useState(null)
   const [q, setQ] = useState('')
   const [active, setActive] = useState(0)
   const close = useCallback(() => (setAt(null), setQ('')), [])
-  const people = app?.people ?? []
+  const people = namesWith(members, app?.people ?? [])
   const needle = q.trim().toLowerCase()
-  const shown = (needle ? people.filter((p) => p.name.toLowerCase().includes(needle)) : people).map((p) => p.name)
-  const fresh = needle && !people.some((p) => p.name.toLowerCase() === needle) ? q.trim() : null
+  const shown = needle ? people.filter((n) => n.toLowerCase().includes(needle)) : people
+  const fresh = needle && !people.some((n) => n.toLowerCase() === needle) ? q.trim() : null
+  // Überschrift vor der ersten Person jeder Gruppe, nur in Team-Listen
+  const heading = (name, i) => {
+    if (!members.length) return null
+    const group = (n) => (members.some((m) => m.label === n) ? 'Im Team' : 'Weitere, ohne Meldung')
+    return i && group(items[i - 1]) === group(name) ? null : group(name)
+  }
   const items = fresh ? [...shown, fresh] : shown
   const chosen = personsOf(value)
   // an- und abwählen, das Fenster bleibt offen (mehrere Zuständige); gespeichert wird eine Liste oder nichts
@@ -251,6 +262,7 @@ function PersonEditor({ field, value, onChange }) {
           const r = e.currentTarget.getBoundingClientRect()
           setActive(0)
           setAt({ x: r.left, y: r.bottom + 4 })
+          if (book) app.team.refreshMembers(book).then(() => redraw((n) => n + 1))
         }}
         className="flex min-h-7 w-full flex-wrap items-center gap-x-2 gap-y-0.5 rounded px-1.5 py-1 text-left hover:bg-hover"
       >
@@ -276,8 +288,9 @@ function PersonEditor({ field, value, onChange }) {
           />
           <ul id={id} role="listbox" className="max-h-64 overflow-y-auto">
             {items.map((name, i) => (
+              <Fragment key={name}>
+              {heading(name, i) && <li role="presentation" className="px-2 pb-0.5 pt-1.5 text-xs text-faint">{heading(name, i)}</li>}
               <li
-                key={name}
                 id={`${id}-${i}`}
                 role="option"
                 aria-selected={chosen.includes(name)}
@@ -288,6 +301,7 @@ function PersonEditor({ field, value, onChange }) {
                 {name === fresh ? <span className="flex items-center gap-2 text-sm"><Plus size={14} /> „{fresh}“ anlegen</span> : <PersonChip name={name} />}
                 {chosen.includes(name) && <Check size={14} />}
               </li>
+              </Fragment>
             ))}
             {!items.length && <li className="px-2 py-1.5 text-sm text-faint">Noch keine Personen. Namen tippen, Enter legt an.</li>}
           </ul>

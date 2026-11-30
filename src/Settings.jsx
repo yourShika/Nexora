@@ -821,6 +821,7 @@ function PeopleSection() {
       <p className="mb-3 text-muted">
         Für „Zuständig“ in allen LOP-Listen. Wer schon in einem Punkt steht, ist automatisch dabei; @Name in der Kurzsyntax legt neue an.
         Umbenennen ändert auch die Punkte, Entfernen leert dort „Zuständig“.
+        In Team-Listen, die du bearbeiten darfst, gilt beides für alle.
       </p>
       <ul className="mb-4 divide-y divide-line border-y border-line">
         {app.people.map((p) => {

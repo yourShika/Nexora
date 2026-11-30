@@ -187,7 +187,7 @@ function LopEmbedView({ node, updateAttributes, editor }) {
         </ul>
       )}
       <div className="px-3 pt-3">
-        <QuickAdd onAdd={(title, props) => app.addRow(list.id, title, props)} />
+        <QuickAdd list={list.id} onAdd={(title, props) => app.addRow(list.id, title, props)} />
       </div>
     </NodeViewWrapper>
   )

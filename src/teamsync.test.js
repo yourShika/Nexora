@@ -6,6 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync,
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { person, startServer, tempDir } from '../server/testing.js'
+import { hasAccount, withIds } from './assigned.js'
 import { createTeamSync, filePaths } from './teamsync.js'
 import { texts } from './testing.js'
 
@@ -898,4 +899,44 @@ test('Alter Server oder alte App: der Abgleich ruht mit verständlicher Meldung,
   }
   assert.equal(ben.get('page').body, 'Text eins')
   await anna.sync()
+})
+
+test('Zuweisen: kommt auf allen PCs der Person an, auch offline zugewiesen; gesehen gilt überall; Entfernen nimmt es weg', async (t) => {
+  const { anna, ben, pc } = await setup(t)
+  const ben2 = await pc('ben', 'Ben')
+  await ben2.sync()
+  const assign = (c, id, person, members = []) => {
+    const before = JSON.parse(c.get(id).props)
+    c.set(id, { props: JSON.stringify(withIds({ ...before, person }, before, members)) })
+  }
+  const { members } = await anna.team.api('GET', `/api/notebooks/${NB}/members`)
+  assert.deepEqual(members.map((m) => m.label), ['Anna', 'Ben'])
+
+  anna.offline = true
+  assign(anna, 'row', ['ben', 'Lieferant'], members)
+  await assert.rejects(anna.sync(), /nicht erreichbar/)
+  anna.offline = false
+  await anna.sync()
+  let r = await ben.sync()
+  assert.deepEqual([r.me.id, r.assigned.length, r.assigned[0].by, r.assigned[0].node], ['ben', 1, 'Anna', 'row'])
+  assert.ok(hasAccount(JSON.parse(ben.get('row').props), 'ben'))
+  assert.equal((await ben2.sync()).assigned.length, 1)
+  assert.equal((await anna.sync()).assigned.length, 0)
+
+  // Ändern anderer Felder am Punkt weist nicht neu zu, auch nicht durch Ben selbst
+  ben.set('row', { props: JSON.stringify({ ...JSON.parse(ben.get('row').props), status: 'o1', due: '2026-12-01' }) })
+  await ben.sync()
+  await ben.team.api('POST', '/api/notebooks/seen', { items: r.assigned })
+  assert.equal((await ben2.sync()).assigned.length, 0)
+  assign(anna, 'row', ['Ben', 'Lieferant', 'Noch jemand'], members)
+  await anna.sync()
+  assert.equal((await ben.sync()).assigned.length, 0)
+
+  anna.add('row2', 'row', 'list', 'Punkt 2', { sort: 2, props: JSON.stringify(withIds({ person: 'Ben' }, null, members)) })
+  await anna.sync()
+  assert.equal((await ben.sync()).assigned[0].node, 'row2')
+  assign(anna, 'row2', null)
+  await anna.sync()
+  r = await ben.sync()
+  assert.deepEqual([r.assigned, hasAccount(JSON.parse(ben.get('row2').props), 'ben')], [[], false])
 })

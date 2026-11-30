@@ -1,11 +1,12 @@
 import { useCallback, useId, useRef, useState } from 'react'
-import { ArrowBendUpRight, CalendarBlank, ChatCircle, EnvelopeSimple, Lightning, Question, Tray } from '@phosphor-icons/react'
+import { ArrowBendUpRight, CalendarBlank, ChatCircle, Check, EnvelopeSimple, Lightning, Question, Tray } from '@phosphor-icons/react'
 import { BUSY, eventDays, eventLook, eventTime, openEvent } from './outlook.js'
 import Menu, { MenuItem } from './Menu.jsx'
 import { Chip, DateText, FieldValue } from './Props.jsx'
 import { LOP_FIELDS, dayOf, fieldsOf, formatNr, isDone, isLate, isToday, option, statusField, today } from './fields.js'
 import { parseQuick, quickName, tokenAt } from './quick.js'
 import { useApp } from './ctx.js'
+import { namesWith } from './assigned.js'
 
 // Kommentare am Punkt in Listen: Zähler und neuester Kommentar, je nach Einstellung "kommentare"
 export function CommentCount({ id }) {
@@ -93,7 +94,8 @@ const HELP = [
 
 // Eingabezeile mit Kurzsyntax: zeigt vorab, was erkannt wurde, die Bausteine immer, und schlägt nach # und @
 // vorhandene Tags und Personen vor (Pfeile wählen, Enter oder Tab übernimmt)
-export function QuickAdd({ onAdd, placeholder = 'Neuer Punkt: Text #tag @person !hoch fr' }) {
+// list: in einer Team-Liste schlägt @ auch die Kolleginnen und Kollegen mit Zugriff vor
+export function QuickAdd({ onAdd, list, placeholder = 'Neuer Punkt: Text #tag @person !hoch fr' }) {
   const app = useApp()
   const [text, setText] = useState('')
   const [caret, setCaret] = useState(0)
@@ -104,7 +106,8 @@ export function QuickAdd({ onAdd, placeholder = 'Neuer Punkt: Text #tag @person 
   const id = useId()
   const parsed = parseQuick(text)
   const token = tokenAt(text, caret)
-  const pool = token ? (token.sign === '#' ? app?.tagNames ?? [] : (app?.people ?? []).map((p) => p.name)) : []
+  const book = list && app?.team?.of(list)?.id
+  const pool = token ? (token.sign === '#' ? app?.tagNames ?? [] : namesWith(book ? app.team.members(book) : [], app?.people ?? [])) : []
   const q = token?.query.toLowerCase() ?? ''
   const hits = token ? pool.filter((n) => n.toLowerCase().includes(q) && n.toLowerCase() !== q).sort((a, b) => b.toLowerCase().startsWith(q) - a.toLowerCase().startsWith(q)).slice(0, 8) : []
   const take = (name) => {
@@ -208,12 +211,44 @@ export function ParsedPreview({ props }) {
   )
 }
 
-export function Inbox({ rows, databases, onOpen, onToggle, onAdd, onAssign, hotkey }) {
+export function Inbox({ rows, assigned, onSeen, dbOf, databases, onOpen, onToggle, onAdd, onAssign, hotkey }) {
   const [menu, setMenu] = useState(null)
   const open = rows.filter((r) => !isDone(r, fieldsOf(null)))
   return (
     <View title="Eingang" icon={Tray}>
       <QuickAdd onAdd={onAdd} />
+      {assigned.length > 0 && (
+        <section className="mb-8 mt-6">
+          <h2 className="mb-2 flex items-center gap-2 font-semibold">
+            Dir zugewiesen <span className="text-sm font-normal text-faint">{assigned.length}</span>
+            {assigned.length > 1 && (
+              <button onClick={() => onSeen(assigned)} className="ml-auto flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-normal text-muted hover:bg-hover hover:text-text">
+                <Check size={14} /> Alle gesehen
+              </button>
+            )}
+          </h2>
+          <ul className="divide-y divide-line border-y border-line">
+            {assigned.map((a) => (
+              <RowItem
+                key={a.node}
+                row={a.row}
+                db={dbOf(a.row)}
+                showDb
+                onOpen={onOpen}
+                onToggle={onToggle}
+                actions={
+                  <>
+                    <span className="text-xs text-muted" title={new Date(a.at).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}>von {a.by}</span>
+                    <button onClick={() => onSeen([a])} aria-label={`Gesehen: ${a.row.title || 'Ohne Titel'}`} className="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-muted hover:bg-raised hover:text-text">
+                      <Check size={14} /> Gesehen
+                    </button>
+                  </>
+                }
+              />
+            ))}
+          </ul>
+        </section>
+      )}
       {open.length ? (
         <ul className="divide-y divide-line border-y border-line">
           {open.map((r) => (

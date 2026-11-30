@@ -733,10 +733,12 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
   }
 
   async function cycle() {
-    const report = { touched: new Set(), conflicts: [], added: [], removed: [], reverted: [], problems: [], skipped: 0, sent: 0, activity: false, files: false, again: false, rebuilt: false, changed: false }
+    const report = { touched: new Set(), conflicts: [], added: [], removed: [], reverted: [], problems: [], skipped: 0, sent: 0, activity: false, files: false, again: false, rebuilt: false, changed: false, me: null, assigned: [] }
     const mine = await notebooks()
     const st = await api('POST', '/api/notebooks/status', { known: mine.map((n) => n.id) })
     if (st.sync !== SYNC) throw new Error((st.sync ?? 1) < SYNC ? 'Der Team-Server ist zu alt. Bitte aktualisiere ihn auf mindestens 0.58.0.' : 'Diese Nexora-Version ist zu alt für den Team-Server. Bitte aktualisiere Nexora auf diesem PC.')
+    report.me = st.me
+    report.assigned = st.assigned ?? [] // fehlt vor Server 0.59.0
     const remote = new Map(st.notebooks.map((n) => [n.id, n]))
 
     for (const nb of mine) {

@@ -160,7 +160,7 @@ export default function DatabaseView({ db, rows, onOpen, onAdd, onRow, onConfig,
             </button>
           </div>
 
-          <QuickAdd onAdd={onAdd} />
+          <QuickAdd onAdd={onAdd} list={db.id} />
 
           {config.view === 'table' && (
             <TableView

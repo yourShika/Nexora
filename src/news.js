@@ -2,6 +2,18 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.59.0',
+    date: '2026-11-30',
+    title: 'Kollegen zuweisen',
+    items: [
+      '**Zuständig mit echten Konten:** In Team-Listen stehen bei „Zuständig“ zuerst alle, die Zugriff auf das Notizbuch haben und schon einmal am Team-Server angemeldet waren. Auch @Name in der Kurzeingabe trifft sie. Freie Namen, zum Beispiel Lieferanten, gehen weiter und bekommen keine Meldung.',
+      '**Dir zugewiesen:** Weist dir jemand einen Punkt zu, kommt eine Windows-Meldung. War Nexora aus, steht er beim nächsten Start im Eingang. Dort bleibt er, bis du ihn öffnest oder auf „Gesehen“ klickst. Das gilt auf allen deinen PCs.',
+      '**Nur was dich betrifft:** Aus Team-Listen zählen für „Heute“, Erinnerungen und Outlook nur noch Punkte, die dir zugewiesen sind oder noch niemandem gehören. Fälligkeiten anderer entfernt Nexora beim nächsten Abgleich aus deinem Outlook-Kalender. Die Listen und der Kalender in Nexora zeigen weiter alles.',
+      'Namen, die vor diesem Update eingetragen wurden, bleiben freie Namen. Soll daraus ein Konto werden, wähle die Person ab und wieder aus.',
+      '**Wichtig:** Zuerst den Team-Server auf 0.59.0 aktualisieren. Bis dahin funktioniert der Abgleich wie bisher, nur die Auswahl der Konten und die Meldungen fehlen. Zuweisen mit Meldung geht nur von PCs mit Nexora 0.59.0.',
+    ],
+  },
+  {
     version: '0.58.0',
     date: '2026-11-30',
     title: 'Gemeinsam schreiben',

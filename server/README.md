@@ -1,6 +1,6 @@
 # Nexora-Server
 
-Gemeinsamer Server für das Team. Stand 0.58.0: Anmeldung mit Microsoft, Team-Notizbücher mit Rechten, Bildern, Anhängen und gemeinsamem Schreiben, Weboberfläche für Benutzer, Rollen, Einladungen und Rechte, Mailversand, Sicherung und Protokoll. Private Notizen bleiben immer auf dem eigenen PC.
+Gemeinsamer Server für das Team. Stand 0.59.0: Anmeldung mit Microsoft, Team-Notizbücher mit Rechten, Bildern, Anhängen, gemeinsamem Schreiben und Zuweisen, Weboberfläche für Benutzer, Rollen, Einladungen und Rechte, Mailversand, Sicherung und Protokoll. Private Notizen bleiben immer auf dem eigenen PC.
 
 Ein Container ohne eigene Datenbank daneben. Alle Daten liegen im Volume `/data`.
 
@@ -72,6 +72,12 @@ Es gilt das höchste Recht aus der eigenen Freigabe und den Entra-Gruppen. Der S
 
 Verliert jemand den Zugriff, entfernt die Desktop-App ihre Kopie beim nächsten Kontakt. Eigene Änderungen, die noch nicht übertragen sind, bleiben dort als privates Notizbuch. Ältere lokale Sicherungen können den Inhalt noch enthalten. Bei Fehlern, einem anderen Server oder einem anderen Konto ruht der Abgleich nur, die App löscht dann nichts.
 
+### Zuweisen
+
+In Team-Listen stehen bei „Zuständig“ alle aktiven Konten mit Zugriff auf das Notizbuch, die sich schon einmal angemeldet haben. Sehen kann diese Auswahl, wer mindestens das Recht „Bearbeiten“ hat. Bei gleichen Namen steht die Mailadresse dabei. Nexora braucht dafür keine weiteren Rechte in Entra: Für Freigaben an Gruppen nutzt der Server die Gruppen, die er bei der letzten Anfrage der Person im Token bekommen und gespeichert hat. Änderungen an Gruppen zählen deshalb erst, wenn sich die App der Person wieder mit einem neuen Token meldet.
+
+Für jede Zuweisung speichert der Server, wer sie wann gemacht hat und wann sie gesehen wurde. Wird die Zuweisung zurückgenommen, löscht er den Eintrag. Das Zuweisen braucht Server und Apps ab 0.59.0. Mit älteren Versionen läuft der Abgleich weiter, nur ohne Auswahl der Konten und ohne Meldungen.
+
 ### Frühere Fassungen
 
 Der Server bewahrt Fassungen von Seiten in Team-Notizbüchern 90 Tage auf, höchstens alle 10 Minuten eine, mit den Namen der Schreibenden. Alle mit Zugriff auf das Notizbuch sehen sie. Wiederherstellen darf, wer das Recht „Bearbeiten“ hat. Auch gelöschter Text bleibt so lange lesbar und ist in den Sicherungen enthalten.
@@ -112,4 +118,4 @@ npm test --workspace=nexora-server
 npm run build:web
 ```
 
-Server lokal starten (Port 8080, mit der gebauten Weboberfläche): in `server/` mit `NEXORA_TENANT_ID=… NEXORA_CLIENT_ID=… DATA_DIR=./data npm start`. Aufbau: `access.js` Konten, Rollen und Einladungen; `notebooks.js` Team-Notizbücher mit Rechten und Abgleich; `texts.js` gemeinsame Texte und frühere Fassungen; `live.js` offene Anfragen; `files.js` Bilder und Anhänge; `settings.js` Einstellungen mit Standardwerten; `mail.js`, `backup.js`, `crypt.js`, `db.js`; `app.js` die API; `web/` die Oberfläche mit den Farben aus `src/tokens.css`, der Auswahlliste `src/Select.jsx` und den Rechten `src/Shares.jsx` aus der Desktop-App. Das Gegenstück in der App ist `src/teamsync.js`; `src/teamsync.test.js` prüft beide zusammen.
+Server lokal starten (Port 8080, mit der gebauten Weboberfläche): in `server/` mit `NEXORA_TENANT_ID=… NEXORA_CLIENT_ID=… DATA_DIR=./data npm start`. Aufbau: `access.js` Konten, Rollen und Einladungen; `notebooks.js` Team-Notizbücher mit Rechten und Abgleich; `texts.js` gemeinsame Texte und frühere Fassungen; `live.js` offene Anfragen; `assign.js` Zuweisungen; `files.js` Bilder und Anhänge; `settings.js` Einstellungen mit Standardwerten; `mail.js`, `backup.js`, `crypt.js`, `db.js`; `app.js` die API; `web/` die Oberfläche mit den Farben aus `src/tokens.css`, der Auswahlliste `src/Select.jsx` und den Rechten `src/Shares.jsx` aus der Desktop-App. Das Gegenstück in der App ist `src/teamsync.js`; `src/teamsync.test.js` prüft beide zusammen.
