@@ -2,6 +2,19 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.58.0',
+    date: '2026-11-30',
+    title: 'Gemeinsam schreiben',
+    items: [
+      '**Gleichzeitig auf einer Seite:** In Team-Notizbüchern seht ihr die Änderungen der anderen fast sofort, auch in Codeblöcken, Tabellen und Listenpunkten. Farbige Schreibmarken zeigen, wer gerade wo schreibt. Wer nur liest, bleibt unsichtbar.',
+      '**Auch ohne Verbindung:** Schreibt ihr getrennt am selben Text, führt Nexora danach beides zusammen. Freie Seiten und wenige besondere Seiten bearbeitet ihr weiter nacheinander.',
+      '**Gemeinsamer Verlauf:** Frühere Fassungen liegen jetzt auf dem Server, mit den Namen der Schreibenden, höchstens alle 10 Minuten und 90 Tage lang. Auch gelöschter Text bleibt so lange lesbar.',
+      '**Schneller:** Titel, Listenfelder und die Seitenleiste sind meist in weniger als einer Sekunde bei den anderen.',
+      '**Behoben, auch in privaten Notizen:** Kursiver oder durchgestrichener Code behält beim Speichern seine Formatierung. Links mit Leerzeichen in der Adresse bleiben Links und bekommen keine zusätzlichen Backslashes mehr.',
+      '**Wichtig:** Zuerst den Team-Server auf 0.58.0 aktualisieren, dann Nexora auf allen PCs. Bis beides aktuell ist, ruht der Abgleich mit einer Meldung, deine Änderungen bleiben erhalten.',
+    ],
+  },
+  {
     version: '0.57.0',
     date: '2026-11-30',
     title: 'Team-Notizbücher',

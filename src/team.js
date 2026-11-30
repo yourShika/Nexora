@@ -2,8 +2,12 @@
 // Der Token bleibt in Rust (team.rs), das nur die Pfade für Team-Notizbücher zulässt
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { emit, listen } from '@tauri-apps/api/event'
 import { sql } from './db.js'
+import { textCodec } from './codec.js'
+import { openLive } from './livetext.js'
 import { createTeamSync } from './teamsync.js'
+import { createTexts } from './teamtext.js'
 
 // Fehler aus team.rs: { message, status, code, offline }
 const call = (cmd, args) =>
@@ -18,8 +22,10 @@ try {
   localStorage.setItem('team-device', device)
 } catch {}
 
+const texts = createTexts(textCodec)
 export const team = createTeamSync({
   sql,
+  texts,
   device: device ?? undefined,
   api: async (method, path, body) => JSON.parse(await call('team_request', { method, path, body: body === undefined ? null : JSON.stringify(body) })),
   files: {
@@ -47,10 +53,11 @@ export function teamText(book, offline) {
   return `Abgeglichen ${new Date(book.synced_at).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' })}.${waiting}`
 }
 
-// Gleicht im Hauptfenster alle 5 s ab, ohne Verbindung alle 30 s; andere Fenster lesen nur den Stand.
-// Gibt { books: Map(id → Zeile aus team_notebooks und pending), error, problems, sync } zurück
+// Gleicht im Hauptfenster ab: kurz nach eigenen Änderungen, sobald der Server etwas Neues meldet und zur Sicherheit alle 5 s
+// (ohne Verbindung alle 30 s). Andere Fenster lesen nur den Stand und melden dem Hauptfenster ihre Änderungen.
+// Gibt { ready, books: Map(id → Zeile aus team_notebooks und pending), error, problems, sync } zurück
 export function useTeam(main, onReport) {
-  const [state, setState] = useState({ books: new Map(), error: '', problems: [] })
+  const [state, setState] = useState({ ready: false, books: new Map(), error: '', problems: [] })
   const report = useRef(onReport)
   report.current = onReport
   const run = useRef(async () => '')
@@ -59,7 +66,23 @@ export function useTeam(main, onReport) {
     let timer
     let last = ''
     let running = null
+    let queued = false
+    let count = 0
+    const show = async (error, problems) => {
+      try {
+        const books = await team.list()
+        count = books.length
+        if (error || problems.length) for (const b of books) b.pending = await team.pending(b.id)
+        // Nur bei sichtbarer Änderung neu zeichnen, die Uhrzeit zählt auf die Minute
+        const key = JSON.stringify([books.map((b) => ({ ...b, cursor: '', synced_at: b.synced_at?.slice(0, 16) })), error, problems])
+        if (alive && key !== last) setState({ ready: true, books: new Map(books.map((b) => [b.id, b])), error, problems })
+        last = key
+      } catch {
+        // Datenbank gerade nicht erreichbar: nächster Lauf
+      }
+    }
     const once = async () => {
+      queued = false
       let error = ''
       let problems = []
       let wait = 5000
@@ -74,44 +97,124 @@ export function useTeam(main, onReport) {
           wait = 30_000
         }
       }
-      try {
-        const books = await team.list()
-        if (error || problems.length) for (const b of books) b.pending = await team.pending(b.id)
-        // Nur bei sichtbarer Änderung neu zeichnen, die Uhrzeit zählt auf die Minute
-        const key = JSON.stringify([books.map((b) => ({ ...b, cursor: '', synced_at: b.synced_at?.slice(0, 16) })), error, problems])
-        if (alive && key !== last) setState({ books: new Map(books.map((b) => [b.id, b])), error, problems })
-        last = key
-      } catch {
-        // Datenbank gerade nicht erreichbar: nächster Lauf
-      }
+      await show(error, problems)
       clearTimeout(timer)
       if (alive) timer = setTimeout(() => run.current(), wait)
       return error
     }
     // Läuft schon einer, danach noch einer: sonst fehlt, was gerade erst geändert wurde
     run.current = () => {
+      if (queued) return running
+      queued = true
       const next = (running ?? Promise.resolve()).then(once)
       running = next
       return next
     }
     const now = () => run.current()
-    run.current()
+    show('', []).then(() => alive && run.current()) // erst zeigen, was hier liegt, dann fragen
     addEventListener('online', now)
     addEventListener('nexora-team', now) // nach der Anmeldung
+    // Eigene Änderungen (db.js, gemeinsame Texte) gesammelt ans Hauptfenster melden
+    let soon
+    const changed = () => {
+      if (!count) return
+      clearTimeout(soon)
+      soon = setTimeout(syncSoon, 400)
+    }
+    addEventListener('nexora-changed', changed)
+    const off = main ? [listen('team-now', now)] : []
+    // Offene Anfrage: der Server antwortet, sobald sich für diese Person etwas ändert
+    const watch = async () => {
+      for (let tag = null; alive; ) {
+        try {
+          const next = await team.watch(tag)
+          if (tag && next !== tag) run.current()
+          tag = next
+        } catch {
+          tag = null
+          await new Promise((r) => setTimeout(r, 15_000))
+        }
+      }
+    }
+    if (main) watch()
     return () => {
       alive = false
       clearTimeout(timer)
+      clearTimeout(soon)
       removeEventListener('online', now)
       removeEventListener('nexora-team', now)
+      removeEventListener('nexora-changed', changed)
+      for (const o of off) o.then((f) => f())
     }
   }, [main])
   const sync = useCallback(() => run.current(), [])
   return { ...state, sync }
 }
 
+// Das Hauptfenster gleicht gleich ab
+export const syncSoon = () => emit('team-now').catch(() => {})
+
+// Diese Seite gemeinsam bearbeiten. live: undefined = wird vorbereitet, null = geht nicht (dann gilt useHolder),
+// sonst siehe openLive. before() speichert vorher, was noch aussteht; onReload() lädt die Seite neu
+export function useLive(ready, book, node, { before, onSave, onReload }) {
+  const [state, setState] = useState({ key: null, live: undefined, writers: [], offline: false })
+  const [attempt, setAttempt] = useState(0)
+  const cb = useRef()
+  cb.current = { before, onSave, onReload }
+  const failures = useRef(0)
+  const key = !ready ? null : book && !book.problem ? `${book.id}|${node}|${book.level === 'read' ? 'read' : 'edit'}` : ''
+  useEffect(() => {
+    failures.current = 0
+  }, [key])
+  useEffect(() => {
+    if (!key) return
+    const mine = `${key}|${attempt}`
+    const [notebook, , level] = key.split('|')
+    let alive = true
+    let timer
+    let live = null
+    const set = (values) => alive && setState((s) => (s.key === mine ? { ...s, ...values } : { key: mine, live: undefined, writers: [], offline: false, ...values }))
+    // Erst abgleichen, dann neu öffnen. Klappt es mehrmals nicht, gilt der einfache Abgleich
+    const again = () => {
+      set({ live: undefined })
+      syncSoon()
+      failures.current++
+      timer = setTimeout(() => alive && (cb.current.onReload(), setAttempt((n) => n + 1)), 1500)
+    }
+    set({ live: undefined })
+    ;(async () => {
+      await cb.current.before()
+      if (!alive) return
+      const opened = failures.current > 3 ? null : await openLive({
+        sql, api: team.api, texts, notebook, node, level,
+        onInfo: (info) => set(info),
+        onSave: (md, changed) => {
+          if (changed) dispatchEvent(new Event('nexora-changed'))
+          if (alive) cb.current.onSave(md, changed)
+        },
+        onEnd: (reason) => alive && (reason === 'update' ? set({ live: null }) : again()),
+      })
+      if (!alive) return opened?.close()
+      live = opened
+      set({ live })
+    })().catch((e) => {
+      console.error('Gemeinsamer Text', e)
+      set({ live: null })
+    })
+    return () => {
+      alive = false
+      clearTimeout(timer)
+      live?.close().catch(() => {})
+    }
+  }, [key, attempt])
+  const reopen = useCallback(() => setAttempt((n) => n + 1), [])
+  const current = state.key === `${key}|${attempt}`
+  return { live: key === '' ? null : current ? state.live : undefined, id: `${key}|${attempt}`, writers: current ? state.writers : [], offline: current && state.offline, reopen }
+}
+
 const WRITING = 60_000 // so lange nach dem letzten Tippen gilt die Seite als in Arbeit
 
-// „Wird bearbeitet von …“: belegt die Seite beim Schreiben und fragt sonst alle 15 s, ob gerade jemand anderes schreibt.
+// Für Seiten ohne gemeinsamen Text (freie Seiten). „Wird bearbeitet von …“: belegt die Seite beim Schreiben und fragt sonst alle 15 s, ob gerade jemand anderes schreibt.
 // Gibt [Name oder null, typed()] zurück; typed() bei jeder Textänderung aufrufen
 export function useHolder(book, node) {
   const [holder, setHolder] = useState(null)

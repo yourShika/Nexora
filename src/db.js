@@ -10,6 +10,8 @@ const db = async () => (conn ??= await Database.load('sqlite:nexora.db'))
 const now = () => new Date().toISOString()
 // Andere Fenster laden den Baum neu; reiner Seiteninhalt betrifft nur das Fenster, das ihn bearbeitet
 const changed = () => emit('nodes-changed', { from: getCurrentWindow().label }).catch(() => {})
+// Team-Notizbücher gleichen kurz danach ab (team.js)
+const wrote = () => dispatchEvent(new Event('nexora-changed'))
 
 // Nur diese Spalten dürfen über update() geschrieben werden
 const FIELDS = new Set(['title', 'icon', 'color', 'cover', 'locked', 'template', 'body', 'props', 'config', 'favorite', 'parent_id', 'sort', 'deleted_at', 'area', 'plain'])
@@ -73,6 +75,7 @@ export async function create(kind, parentId, title = '', extra = {}) {
     [node.id, node.parent_id, node.kind, node.title, encode('props', node.props), encode('config', node.config), node.sort, node.area, stamp],
   )
   if (!rowsAffected) await denyReadOnly(c, parentId)
+  wrote()
   changed()
   return node
 }
@@ -93,6 +96,7 @@ export async function update(id, fields) {
     [...keys.map((k) => encode(k, fields[k])), now(), id],
   )
   if (!rowsAffected) await denyReadOnly(c, id, fields.parent_id)
+  wrote()
   if (keys.some((k) => k !== 'body' && k !== 'plain')) changed()
 }
 
@@ -111,6 +115,7 @@ const deleteSubtree = (seed) =>
 
 export async function purge(id) {
   await (await db()).execute(deleteSubtree('id = $1'), [id])
+  wrote()
 }
 
 // Papierkorb nach 30 Tagen leeren, Versionen nach 90 Tagen
@@ -256,6 +261,7 @@ export async function commentSummary() {
 export async function addActivity(id, kind, text) {
   if (kind === 'comment') await denyReadOnly(await db(), id)
   await (await db()).execute('INSERT INTO activity (node_id, kind, text) VALUES ($1, $2, $3)', [id, kind, text])
+  wrote()
 }
 
 // Kommentar a ({ id, text, created_at }) am Punkt nodeId ändern oder löschen; die Spur steht im Verlauf

@@ -21,8 +21,8 @@ const WAIT = 25_000
 const COLORS = ['#0f766e', '#b45309', '#7c3aed', '#be123c', '#1d4ed8', '#4d7c0f', '#a21caf', '#0e7490']
 export const colorOf = (user) => COLORS[[...user].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7) % COLORS.length]
 
-// Gibt null zurück, wenn sich diese Seite nicht gemeinsam bearbeiten lässt; sonst { doc, awareness, typed, absorb, close }.
-// onInfo({ writers: [{ user, name, color }], offline }) bei jeder Änderung, onSave(markdown) nach dem Speichern,
+// Gibt null zurück, wenn sich diese Seite nicht gemeinsam bearbeiten lässt; sonst { doc, awareness, typed, replace, absorb, flush, close }.
+// onInfo({ writers: [{ user, name, color }], offline }) bei jeder Änderung, onSave(markdown, geändert) nach jedem Speichern,
 // onEnd(Grund) genau einmal, wenn es so nicht weitergeht: replaced | gone | free | access | level | update | reload
 export async function openLive({ sql, api, texts, notebook, node, level, onInfo = () => {}, onSave = () => {}, onEnd = () => {}, retry = RETRY }) {
   const store = textStore(sql)
@@ -100,15 +100,14 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
     saving = (saving ?? Promise.resolve()).then(async () => {
       for (let i = 0; i < 5 && !ended; i++) {
         const body = texts.read(doc)
-        if (body === savedBody && saved && !outbox === !saved.dirty && saved.seq === seq) return
-        if (body === savedBody && !saved && !active) return // nur angesehen
+        // Nichts Neues, oder nur angesehen
+        if (body === savedBody && (saved ? !outbox === !saved.dirty && saved.seq === seq : !active)) return onSave(body, false)
         const next = await store.save(notebook, node, savedBody, saved, { seed, state: texts.state(doc), server, seq, body, dirty: !!outbox })
         if (next) {
           const changed = body !== savedBody
           saved = next
           savedBody = body
-          if (changed) onSave(body)
-          return
+          return onSave(body, changed)
         }
         await absorb()
       }
@@ -151,8 +150,13 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
     if (r.update) Y.applyUpdate(doc, fromB64(r.update), REMOTE)
     seq = Math.max(seq, r.seq)
     version = r.version
+    showCarets(r.carets)
+    tell()
+  }
+
+  function showCarets(list) {
     // Fremde Schreibmarken so eintragen, wie sie die Cursor-Erweiterung von TipTap erwartet
-    const seen = new Map(r.carets.map((c) => [parseInt(c.id, 16), { user: { name: c.name, color: colorOf(c.user) }, cursor: c.caret?.anchor ? c.caret : null, id: c.user }]))
+    const seen = new Map(list.map((c) => [parseInt(c.id, 16), { user: { name: c.name, color: colorOf(c.user) }, cursor: c.caret?.anchor ? c.caret : null, id: c.user }]))
     const removed = [...awareness.states.keys()].filter((k) => k !== doc.clientID && !seen.has(k))
     for (const k of removed) (awareness.states.delete(k), awareness.meta.delete(k))
     const added = [...seen.keys()].filter((k) => !awareness.states.has(k))
@@ -160,7 +164,6 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
     const change = { added, updated: [...seen.keys()].filter((k) => !added.includes(k)), removed }
     if (seen.size || removed.length) (awareness.emit('change', [change, 'server']), awareness.emit('update', [change, 'server']))
     writers = [...new Map([...seen.values()].map((s) => [s.id, { user: s.id, ...s.user }])).values()]
-    tell()
   }
 
   // true, wenn es noch einmal versucht werden soll
@@ -172,6 +175,8 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
     if (e.status === 400 || e.status === 413) return end('reload'), false
     // page_gone: noch nicht übertragen (gerade angelegt) oder entfernt; das klärt der Abgleich
     if (e.code !== 'page_gone') offline = true
+    version = 0
+    showCarets([]) // ob noch jemand schreibt, ist ohne Verbindung unbekannt
     tell()
     return true
   }
@@ -250,6 +255,14 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
       lastTyped = Date.now()
       active = true
       if (first || outbox) later('send', SEND, send)
+      later('save', SAVE, save)
+    },
+    // Ganzen Text ersetzen (frühere Fassung): als kleinste Änderung, damit Gleichzeitiges bleibt
+    async replace(md) {
+      lastTyped = Date.now()
+      active = true
+      texts.write(doc, md, 'replace')
+      await save()
     },
     absorb: () => absorb().catch((e) => console.error('Gemeinsamer Text', e)),
     flush: save,

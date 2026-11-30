@@ -98,16 +98,18 @@ function* stages(a, b) {
 }
 
 // codec: { schema, parse(markdown) → JSON, serialize(JSON) → markdown } des Editors
-export function createTexts({ schema, parse, serialize }) {
+export function createTexts(codec) {
+  const parse = (md) => codec.parse(md)
+  const serialize = (json) => codec.serialize(json)
   const open = (...states) => {
     const doc = new Y.Doc()
     doc.transact(() => states.forEach((s) => s.length && Y.applyUpdate(doc, s)), REMOTE)
     return doc
   }
-  const root = (doc) => yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment(FIELD), schema)
+  const root = (doc) => yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment(FIELD), codec.schema)
   // Wirft, wenn sich das Markdown nicht nach den Regeln des Editors darstellen lässt
   const toNode = (md) => {
-    const [node] = lift(Node.fromJSON(schema, parse(md)))
+    const [node] = lift(Node.fromJSON(codec.schema, parse(md)))
     if (node.childCount) node.check() // ganz leer ist erlaubt
     return node
   }

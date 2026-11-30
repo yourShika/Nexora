@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLineDown, BookOpenText, Copy, ImageSquare, PencilSimple } from '@phosphor-icons/react'
 import { EditorContent, ReactNodeViewRenderer, useEditor } from '@tiptap/react'
 import { Extension, generateHTML, generateJSON, getSchema, resolveExtensions } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { invoke } from '@tauri-apps/api/core'
+import Collaboration, { isChangeOrigin } from '@tiptap/extension-collaboration'
+import CollaborationCaret from '@tiptap/extension-collaboration-caret'
 import { MarkdownManager } from '@tiptap/markdown'
 import { Markdown } from '@tiptap/markdown'
 import { Placeholder } from '@tiptap/extensions'
@@ -18,6 +20,7 @@ import dockerfile from 'highlight.js/lib/languages/dockerfile'
 import nginx from 'highlight.js/lib/languages/nginx'
 import Image from '@tiptap/extension-image'
 import { BackgroundColor, Color, FontFamily, FontSize, TextStyle } from '@tiptap/extension-text-style'
+import { textCodec } from './codec.js'
 import { Grundlage } from './grundlage.js'
 import { SlashCommand } from './SlashMenu.jsx'
 import { CodeBlockView } from './CodeBlock.jsx'
@@ -172,8 +175,9 @@ const Stil = TextStyle.extend({
   },
 })
 
+const GRUND = { codeBlock: false, link: { openOnClick: false, autolink: true } }
 const extensions = [
-  Grundlage.configure({ codeBlock: false, link: { openOnClick: false, autolink: true } }),
+  Grundlage.configure(GRUND),
   Stil,
   Color,
   BackgroundColor,
@@ -215,15 +219,24 @@ export function markdownToJson(md) {
   return manager.parse(md)
 }
 // Für gemeinsame Texte (teamtext.js). Neue oder geänderte Bausteine: SYNC erhöhen, siehe dort
-export const textCodec = {
+Object.assign(textCodec, {
   schema: getSchema(extensions),
   parse: markdownToJson,
   serialize: (json) => (markdownToJson(''), manager.serialize(json)),
-}
+})
 export const jsonToHtml = (nodes) => generateHTML({ type: 'doc', content: nodes }, extensions)
 
-// Inhalt kommt und geht als Markdown; ein Editor je Seite (key im Aufrufer)
-export default function Editor({ markdown, onChange, onReady, editable = true }) {
+// Gemeinsamer Text: Yjs liefert Inhalt und Rückgängig (nur eigene Schritte), dazu die Schreibmarken der anderen
+const liveExtensions = ({ doc, awareness }) => [
+  Grundlage.configure({ ...GRUND, undoRedo: false }),
+  ...extensions.slice(1),
+  Collaboration.configure({ document: doc }),
+  CollaborationCaret.configure({ provider: { awareness }, user: { name: '', color: '#0f766e' } }),
+]
+
+// Inhalt kommt und geht als Markdown, mit live (siehe livetext.js) aus dem gemeinsamen Text; ein Editor je Seite (key im Aufrufer).
+// onChange(markdown, eigene): eigene ist nur bei einer Eingabe der Person wahr, nicht bei Änderungen anderer oder Ergänzungen des Editors
+export default function Editor({ markdown, live, onChange, onReady, editable = true }) {
   const change = useRef(onChange)
   change.current = onChange
   const [error, setError] = useState('')
@@ -236,11 +249,11 @@ export default function Editor({ markdown, onChange, onReady, editable = true })
   const bypass = useRef(false)
   const app = useApp()
   const wrapper = useRef(null)
+  const all = useMemo(() => (live ? liveExtensions(live) : extensions), [live])
   const editor = useEditor({
-    extensions,
-    content: markdown,
-    contentType: 'markdown',
-    onUpdate: ({ editor }) => change.current?.(editor.getMarkdown()), // ohne onChange: nur lesen (Lesemodus)
+    extensions: all,
+    ...(!live && { content: markdown, contentType: 'markdown' }),
+    onUpdate: ({ editor, transaction }) => change.current?.(editor.getMarkdown(), transaction.docChanged && !isChangeOrigin(transaction)), // ohne onChange: nur lesen (Lesemodus)
     editorProps: {
       attributes: { spellcheck: 'false' }, // die Prüfung kommt aus writing.js, nicht vom WebView
       handlePaste: (view, event) => {

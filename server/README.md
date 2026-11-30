@@ -1,6 +1,6 @@
 # Nexora-Server
 
-Gemeinsamer Server für das Team. Stand 0.57.0: Anmeldung mit Microsoft, Team-Notizbücher mit Rechten, Bildern und Anhängen, Weboberfläche für Benutzer, Rollen, Einladungen und Rechte, Mailversand, Sicherung und Protokoll. Private Notizen bleiben immer auf dem eigenen PC.
+Gemeinsamer Server für das Team. Stand 0.58.0: Anmeldung mit Microsoft, Team-Notizbücher mit Rechten, Bildern, Anhängen und gemeinsamem Schreiben, Weboberfläche für Benutzer, Rollen, Einladungen und Rechte, Mailversand, Sicherung und Protokoll. Private Notizen bleiben immer auf dem eigenen PC.
 
 Ein Container ohne eigene Datenbank daneben. Alle Daten liegen im Volume `/data`.
 
@@ -22,7 +22,7 @@ Aus der **Übersicht** der App-Registrierung braucht der Server die **Anwendungs
 ## 2. Name, Proxy und Firewall
 
 - DNS-Eintrag für den Server, z. B. `nexora.firma.local`, auf den Docker-Host.
-- Proxy-Host im Reverse Proxy (z. B. Nginx Proxy Manager) auf `http://<Docker-Host>:8092` mit HTTPS-Zertifikat. Die Browser müssen dem Zertifikat vertrauen. **WebSocket-Unterstützung einschalten** (für das gemeinsame Bearbeiten in einem späteren Schritt). Der Proxy muss Uploads bis 200 MB zulassen (bei reinem Nginx `client_max_body_size 200m;`), sonst kommen große Anhänge nicht an.
+- Proxy-Host im Reverse Proxy (z. B. Nginx Proxy Manager) auf `http://<Docker-Host>:8092` mit HTTPS-Zertifikat. Die Browser müssen dem Zertifikat vertrauen. WebSocket wird nicht gebraucht. Anfragen bleiben bis zu 25 Sekunden offen. Der Proxy muss das zulassen, 60 Sekunden sind üblich (`proxy_read_timeout`). Der Proxy muss Uploads bis 200 MB zulassen (bei reinem Nginx `client_max_body_size 200m;`), sonst kommen große Anhänge nicht an.
 - Der Docker-Host lädt das Image von `ghcr.io` und `pkg-containers.githubusercontent.com`.
 - Der Container und die Browser brauchen `login.microsoftonline.com`.
 - Prüft eine Firewall HTTPS mit eigenem Zertifikat oder hat der Mailserver ein internes, muss der Container dieser Zertifizierungsstelle vertrauen: PEM-Datei einbinden (`- ./firmen-ca.pem:/certs/firmen-ca.pem:ro` unter `volumes`) und in der `.env` `NODE_EXTRA_CA_CERTS=/certs/firmen-ca.pem` setzen.
@@ -72,6 +72,10 @@ Es gilt das höchste Recht aus der eigenen Freigabe und den Entra-Gruppen. Der S
 
 Verliert jemand den Zugriff, entfernt die Desktop-App ihre Kopie beim nächsten Kontakt. Eigene Änderungen, die noch nicht übertragen sind, bleiben dort als privates Notizbuch. Ältere lokale Sicherungen können den Inhalt noch enthalten. Bei Fehlern, einem anderen Server oder einem anderen Konto ruht der Abgleich nur, die App löscht dann nichts.
 
+### Frühere Fassungen
+
+Der Server bewahrt Fassungen von Seiten in Team-Notizbüchern 90 Tage auf, höchstens alle 10 Minuten eine, mit den Namen der Schreibenden. Alle mit Zugriff auf das Notizbuch sehen sie. Wiederherstellen darf, wer das Recht „Bearbeiten“ hat. Auch gelöschter Text bleibt so lange lesbar und ist in den Sicherungen enthalten.
+
 ### Sicherung zurückspielen
 
 Die Sicherungen liegen im Volume unter `/data/backups`: je Stand eine Datenbank, dazu unter `/data/backups/files` alle Bilder und Anhänge der Team-Notizbücher. Diese Dateien ändern sich nie und gelten für alle Stände. Im Volume sind sie, wenn möglich, nur Verweise (Hardlinks) und brauchen dort keinen zusätzlichen Platz. Vor einem Ausfall des Volumes schützt erst die Kopie auf ein anderes System. Kopiere sie regelmäßig auf ein anderes System und bewahre `NEXORA_SECRET_KEY` getrennt davon auf.
@@ -88,7 +92,11 @@ Die Desktop-Apps merken, dass der Server auf einem älteren Stand ist, und führ
 
 **Einstellungen → Team-Server:** Adresse eintragen (`https://nexora.firma.local`), **Anmelden**. Der Browser öffnet die Microsoft-Anmeldung; danach zeigt Nexora „Angemeldet als …“. Die Anmeldung bleibt gespeichert, verschlüsselt mit Windows (DPAPI, nur für den eigenen Benutzer).
 
-Team-Notizbücher brauchen in der App und auf dem Server mindestens Version 0.57.0. Zuerst den Server aktualisieren, dann die Apps. Zum Teilen: Rechtsklick auf das Notizbuch, **Teilen …**. Notizbücher aus dem Bereich Privat und solche mit einer Verbindung zu OneNote oder Obsidian lassen sich nicht teilen. Verschiebe sie zuerst in den Bereich Arbeit oder löse die Verbindung.
+**Server und Apps müssen zusammenpassen:** Ab 0.58.0 brauchen der Server und alle Apps mindestens Version 0.58.0. Zuerst den Server aktualisieren, dann die Apps. Ältere Apps können ihre Änderungen so lange nicht übertragen, sie bleiben auf dem PC und kommen nach dem Update. Zum Teilen: Rechtsklick auf das Notizbuch, **Teilen …**. Notizbücher aus dem Bereich Privat und solche mit einer Verbindung zu OneNote oder Obsidian lassen sich nicht teilen. Verschiebe sie zuerst in den Bereich Arbeit oder löse die Verbindung.
+
+### Wenn die Anmeldung im Browser scheitert
+
+Die Anmeldeseite nennt die Nummer von Microsoft und einen Hinweis. Am häufigsten steht die Adresse in Entra unter **Web** statt unter **Single-Page-Webanwendung** (`AADSTS9002326`), oder der Schrägstrich am Ende fehlt (`AADSTS50011`). Die Objekt-ID in `NEXORA_ADMIN_IDS` spielt erst nach der Anmeldung eine Rolle. Änderungen in Entra wirken oft erst nach ein paar Minuten, am besten in einem privaten Fenster testen.
 
 ## Image
 
@@ -104,4 +112,4 @@ npm test --workspace=nexora-server
 npm run build:web
 ```
 
-Server lokal starten (Port 8080, mit der gebauten Weboberfläche): in `server/` mit `NEXORA_TENANT_ID=… NEXORA_CLIENT_ID=… DATA_DIR=./data npm start`. Aufbau: `access.js` Konten, Rollen und Einladungen; `notebooks.js` Team-Notizbücher mit Rechten und Abgleich; `files.js` Bilder und Anhänge; `settings.js` Einstellungen mit Standardwerten; `mail.js`, `backup.js`, `crypt.js`, `db.js`; `app.js` die API; `web/` die Oberfläche mit den Farben aus `src/tokens.css`, der Auswahlliste `src/Select.jsx` und den Rechten `src/Shares.jsx` aus der Desktop-App. Das Gegenstück in der App ist `src/teamsync.js`; `src/teamsync.test.js` prüft beide zusammen.
+Server lokal starten (Port 8080, mit der gebauten Weboberfläche): in `server/` mit `NEXORA_TENANT_ID=… NEXORA_CLIENT_ID=… DATA_DIR=./data npm start`. Aufbau: `access.js` Konten, Rollen und Einladungen; `notebooks.js` Team-Notizbücher mit Rechten und Abgleich; `texts.js` gemeinsame Texte und frühere Fassungen; `live.js` offene Anfragen; `files.js` Bilder und Anhänge; `settings.js` Einstellungen mit Standardwerten; `mail.js`, `backup.js`, `crypt.js`, `db.js`; `app.js` die API; `web/` die Oberfläche mit den Farben aus `src/tokens.css`, der Auswahlliste `src/Select.jsx` und den Rechten `src/Shares.jsx` aus der Desktop-App. Das Gegenstück in der App ist `src/teamsync.js`; `src/teamsync.test.js` prüft beide zusammen.

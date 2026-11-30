@@ -133,6 +133,18 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
   - Tests: `teamsync.test.js` mit mehreren PCs (echte SQLite-Datenbanken aus den Migrationen) gegen den echten Server, dazu Zufallsläufe mit drei PCs.
   - Grenzen: Regeln wie „fällig“ laufen auf jedem PC. Nicht mehr benutzte Dateien bleiben auf dem Server. Links auf Seiten außerhalb des Notizbuchs gehen nur beim Absender. Frühere Fassungen einer Seite bleiben auf dem jeweiligen PC.
   - Dazu behoben: In der Weboberfläche lagen Auswahllisten hinter dem Dialog (z. B. die Rolle beim Einladen).
+- **0.58.0 (Stufe 5, Schritt 4; Online 004):** Gemeinsam schreiben.
+  - Verbindung: normales HTTPS mit offenen Anfragen (Long-Poll, höchstens 25 s, `server/live.js`), am 2026-11-30 statt WebSocket und Hocuspocus gewählt. Die CSP der App bleibt streng, der Token bleibt in Rust.
+  - Texte: `teamtext.js` macht aus Markdown ein Yjs-Dokument und zurück. Der Ausgangsstand ist auf jedem PC byte-gleich, sein Prüfwert (`seed`) verhindert doppelten Text. `lift` löst Bilder aus Absätzen, sonst würde Yjs sie löschen. Geht etwas nicht verlustfrei oder nicht stabil, bleibt die Seite beim einfachen Abgleich. `stages` überträgt Änderungen von außen (z. B. MCP) in kleinen Schritten.
+  - Speichern: `team_texts` (Migration 013) und `nodes.body` wechseln über Trigger immer im selben Schritt. `textStore.save` schreibt nur, wenn seit dem Lesen nichts anders geworden ist.
+  - Offene Seite: `livetext.js` sendet, hört zu, speichert und übernimmt Änderungen von anderswo (`absorb`). Nur echte Eingaben zählen als Schreiben, nicht Ergänzungen des Editors.
+  - Server: `texts.js` führt zusammen und bewahrt frühere Fassungen auf. Das Markdown übernimmt er nur von einer App, die alle Änderungen kennt. Offene Anfragen prüfen Konto und Recht nach jedem Wecken neu.
+  - `SYNC` (Server und App) steht auf 2. **Bei jeder Änderung an den Bausteinen des Editors erhöhen**, sonst entfernt eine ältere App Bausteine, die sie nicht kennt.
+  - Schneller Abgleich: `db.js` meldet eigene Änderungen, das Hauptfenster gleicht kurz danach ab. Die Statusfrage wartet auf dem Server.
+  - Editor: `grundlage.js` (Code als innerste Auszeichnung, Link-Adressen mit Leerzeichen in spitzen Klammern), auch für private Notizen.
+  - Tests: `teamtext.test.js`, `livetext.test.js` und `server/live.test.js` mit mehreren PCs gegen den echten Server, dazu die Zufallsläufe. Den Weg Markdown → Text → Markdown habe ich mit dem echten Editor an einer Kopie echter Daten geprüft: 92 % der Seiten sind gemeinsam bearbeitbar, der Rest wird abgelehnt, keine Seite verliert Inhalt.
+  - Grenzen: Löscht jemand einen Absatz, den jemand anderes gleichzeitig ändert, gilt das Löschen. Ersetzen zwei dasselbe Wort, können sich die Buchstaben mischen. Seiten über 400.000 Zeichen bleiben beim einfachen Abgleich.
+  - Dazu: Die Anmeldeseite nennt bei Fehlern die Nummer von Microsoft und einen Hinweis (`web/signin.js`).
 - Offen in Stufe 4: OneNote zurückschreiben (nach Test des Lesens durch den Nutzer); Outlook-Termine in der Zeitleiste; bei Umstieg auf das neue Outlook auf Graph wechseln
 
 ## Stufe 5 – Team (Plan, abgestimmt am 2026-10-29, erweitert am 2026-11-30)
@@ -150,13 +162,17 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 - **Konten (2026-11-30):** nur Entra (auch Entra-Gäste), keine lokalen Passwörter
 - **Image (2026-11-30):** öffentlich unter `ghcr.io/yourshika/nexora-server`
 - **Reihenfolge (2026-11-30):** Verwaltung, dann Team-Notizbücher, dann gemeinsam schreiben
+- **Verbindung (2026-11-30):** normales HTTPS mit offenen Anfragen statt WebSocket und Hocuspocus
+- **Anwesenheit (2026-11-30):** sichtbar ist nur, wer schreibt; wer nur liest, nie
+- **Verlauf (2026-11-30):** frühere Fassungen gemeinsam auf dem Server, höchstens alle 10 Minuten, mit Namen, 90 Tage
+- **Listen (2026-11-30):** auch Titel, Listenfelder und Baum fast sofort
 - **Teilen (2026-11-30):** jedes aktive Mitglied darf eigene Notizbücher teilen. Server-Admins sehen Name, Inhaber und Rechte und können den Inhaber wechseln, Inhalte nur mit eigenem Recht
 - **Zugriff entzogen (2026-11-30):** die lokale Kopie verschwindet beim nächsten Kontakt, nicht Übertragenes bleibt als privates Notizbuch
 - **OneNote und Obsidian (2026-11-30):** vor dem Teilen erst die Verbindung lösen; Notizbücher aus dem Bereich Privat lassen sich nicht teilen
 
 ### Aufbau
 
-- **Nexora-Server:** ein Container wie das Intranet (Node 24, eingebautes HTTP und SQLite wie in 0.18.0, kein Express), Yjs-Abgleich über Hocuspocus (WebSocket), Daten im Volume `/data` (Datenbank, Yjs-Dokumente, Bilder, Anhänge), tägliche Sicherung. Hinter dem Nginx Proxy Manager, z. B. `https://nexora.firma.local`
+- **Nexora-Server:** ein Container wie das Intranet (Node 24, eingebautes HTTP und SQLite wie in 0.18.0, kein Express), Yjs-Abgleich über offene HTTPS-Anfragen, Daten im Volume `/data` (Datenbank, Yjs-Dokumente, Bilder, Anhänge), tägliche Sicherung. Hinter dem Nginx Proxy Manager, z. B. `https://nexora.firma.local`
 - **Anmeldung:** eigene Entra-App „Nexora“ (Desktop-App, Anmeldung einmal im Browser mit PKCE über `http://localhost`), Token im Windows-Anmeldespeicher; der Server prüft jedes Entra-Token und die Gruppen
 - **Rechte:** je Team-Notizbuch Lesen, Bearbeiten, Verwalten für Personen oder Entra-Gruppen (z. B. die IT-Gruppe); geprüft auf dem Server bei jedem Zugriff
 - **Abgleich:** Baum, Titel, Symbole und LOP-Felder über die Server-API mit Versionsnummer je Eintrag (UUID und `updated_at` gibt es seit Stufe 1); live über dieselbe Verbindung. Seiteninhalt als Yjs-Dokument; Nexora schreibt daneben weiter Markdown, damit Suche, Verlauf, Export, Sicherung und Texterkennung unverändert laufen
@@ -167,7 +183,7 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 1. ✓ (0.18.0) **Server und Anmeldung:** Server-Grundgerüst mit Gesundheitsseite, Entra-Prüfung, Dockerfile und `compose.yaml`, Anleitung für Arcane; in Nexora „Mit Team-Server verbinden“ (Anmelden, angemeldet als …, Abmelden)
 2. ✓ (0.56.0) **Image und Verwaltung** (Online 001, 002, 006, dazu 005 für Benutzer): fertiges Image, Web-Anmeldung, Benutzer und Rollen, Einladungen per Mail, Zugang, Sicherung, Protokoll
 3. ✓ (0.57.0) **Team-Notizbücher** (Online 003, 007, dazu 005 für Notizbücher): vorhandenes Notizbuch teilen, Rechte vergeben (im Browser und in der App über dieselbe API); Baum, LOP-Punkte, Kommentare, Bilder und Anhänge abgleichen, auch nach Offline-Arbeit. Seitentext bis Schritt 4 nacheinander („wird bearbeitet von X“)
-4. **Gemeinsam schreiben** (Online 004): normale Seiten gleichzeitig (Yjs, Cursor mit Namen und Farben), offline zusammenführen, Versionsverlauf mit Namen; freie Seiten „wird bearbeitet von X“
+4. ✓ (0.58.0) **Gemeinsam schreiben** (Online 004): normale Seiten gleichzeitig (Yjs, Cursor mit Namen und Farben), offline zusammenführen, Versionsverlauf mit Namen; freie Seiten „wird bearbeitet von X“
 5. ✓ (0.57.0, mit Schritt 3) **Bilder und Anhänge** in Team-Notizbüchern über den Server, lokal zwischengespeichert
 6. **Zuweisen:** Kollegen aus Entra im Personenfeld, zugewiesene Punkte in Heute und Eingang des Kollegen, Windows-Meldung, Verlauf mit Namen
 7. **Runbooks im Team:** Nachfrage mit Unterschied bei fremd geändertem Code

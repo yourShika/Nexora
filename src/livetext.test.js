@@ -167,6 +167,7 @@ test('Ohne Verbindung weiterschreiben, auch über einen Neustart: danach ist bei
   b.type((md) => md.replace('Zweiter', 'Offline zweiter'))
   a.type((md) => `${md}\n\nVon Anna`)
   await until(() => ben.infos.at(-1).offline, 'Ben ist offline')
+  assert.deepEqual(ben.infos.at(-1).writers, []) // wer gerade schreibt, weiß er jetzt nicht
   await b.flush()
   await b.close()
   b = await ben.open()

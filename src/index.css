@@ -182,3 +182,23 @@ button.mention:hover { background: color-mix(in oklab, var(--chip, var(--accent)
 .hljs-title, .hljs-built_in, .hljs-section, .hljs-function { color: var(--code-fn); }
 .hljs-comment, .hljs-quote, .hljs-meta { color: var(--code-com); font-style: italic; }
 .hljs-variable, .hljs-template-variable, .hljs-attr, .hljs-params, .hljs-deletion { color: var(--code-var); }
+
+/* Schreibmarken anderer in gemeinsamen Texten; Farbe kommt je Person aus livetext.js */
+.collaboration-carets__caret {
+  position: relative;
+  margin: 0 -1px;
+  border-left: 2px solid;
+  word-break: normal;
+  pointer-events: none;
+}
+.collaboration-carets__label {
+  position: absolute;
+  top: -1.35em;
+  left: -2px;
+  padding: 0 0.35em;
+  border-radius: 4px 4px 4px 0;
+  color: #fff;
+  font: 500 11px/1.4 var(--font-sans);
+  white-space: nowrap;
+  user-select: none;
+}

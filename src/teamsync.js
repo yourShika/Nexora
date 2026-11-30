@@ -835,6 +835,12 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
       await forget(id)
     }),
 
+    // Kehrt zurück, sobald der Server für diese Person etwas Neues hat, spätestens nach 25 s
+    async watch(tag) {
+      const known = (await notebooks()).map((n) => n.id)
+      return (await api('POST', '/api/notebooks/status', { known, tag, wait: tag ? 25_000 : 0 })).tag
+    },
+
     // „Wird bearbeitet von …“: how ist nichts (belegen), { check: true } oder { release: true }
     hold: (id, node, how) => api('POST', `${at(id)}/editing`, { node, device, ...how }),
     api,

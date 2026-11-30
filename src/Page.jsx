@@ -16,7 +16,7 @@ import { PropsPanel } from './Props.jsx'
 import Select from './Select.jsx'
 import { DateField } from './DatePicker.jsx'
 import { LiveTranscript, useLivePage } from './Speech.jsx'
-import { useHolder } from './team.js'
+import { useHolder, useLive } from './team.js'
 
 export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove, fields, db: parentDb, onAddOption, flushRef, onWindow, windowed, onFollowUp, onPrint }) {
   const [body, setBody] = useState(null)
@@ -59,7 +59,27 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
 
   // Team-Notizbuch: nur lesen, oder jemand anderes schreibt gerade
   const book = app.team?.of(node.id)
-  const [holder, typed] = useHolder(book && book.level !== 'read' && !book.problem ? book.id : null, node.id)
+  const reloadRef = useRef(() => {})
+  const wroteRef = useRef(false) // seit dem letzten Speichern selbst geschrieben (gemeinsamer Text)
+  const { live, id: liveId, writers, offline, reopen } = useLive(app.team?.ready ?? true, ['page', 'row'].includes(node.kind) ? book : null, node.id, {
+    before: flush,
+    onReload: () => reloadRef.current(),
+    onSave: (md, changed) => {
+      setLatest(md)
+      setStatus('saved')
+      if (changed && wroteRef.current) db.journal('bearbeitet', node.id, savedTitle.current).catch(() => {})
+      if (changed && node.kind === 'row') patchTasks(md)
+      wroteRef.current = false
+    },
+  })
+  const liveRef = useRef(null)
+  liveRef.current = live
+  const [holder, typed] = useHolder(live === null && book && book.level !== 'read' && !book.problem ? book.id : null, node.id)
+  // Alles speichern: Titel und einfacher Text über flush, gemeinsamer Text selbst
+  const saveAll = useCallback(async () => {
+    await flush()
+    await liveRef.current?.flush()
+  }, [flush])
   const readOnly = !!node.locked || book?.level === 'read'
   const fixed = readOnly || !!holder
   const fixedRef = useRef(fixed)
@@ -78,13 +98,13 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
     let alive = true
     db.loadBody(node.id).then((b) => alive && setBody(b), () => alive && setLoadError(true))
     db.touch(node.id).catch(() => {})
-    addEventListener('blur', flush)
+    addEventListener('blur', saveAll)
     return () => {
       alive = false
-      removeEventListener('blur', flush)
+      removeEventListener('blur', saveAll)
       flush()
     }
-  }, [node.id, flush])
+  }, [node.id, flush, saveAll])
 
   // Besprechung: Während der Aufnahme läuft die Mitschrift statt des Editors mit; danach den fertigen Text laden
   const livePage = useLivePage(node.id)
@@ -92,6 +112,7 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
   useEffect(() => {
     if (livePage.version === liveVersion.current) return
     liveVersion.current = livePage.version
+    if (liveRef.current) return void liveRef.current.absorb()
     db.loadBody(node.id).then((b) => (setBody(b), setLatest(b), setReload((k) => k + 1))).catch(() => {})
   }, [livePage.version, node.id])
 
@@ -113,10 +134,13 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
       })
       .catch(() => {})
   }, [node.id])
+  reloadRef.current = loadOutside
   const keepMine = () => ((outsideRef.current = false), setOutside(false), flush())
   useEffect(() => {
     const onExtern = (e) => {
       if (e.detail !== node.id || outsideRef.current) return
+      // Gemeinsamer Text übernimmt es selbst; der Titel kommt über die Liste aller Einträge
+      if (liveRef.current) return void liveRef.current.absorb()
       if (!Object.keys(pending.current).length && (!editor.current?.isFocused || fixedRef.current)) return loadOutside()
       // shortcut: was in den 2 s bis zur Abfrage schon gespeichert wurde, überschreibt die fremde Fassung; wer das braucht, vergleicht updated_at beim Speichern
       outsideRef.current = true
@@ -130,14 +154,29 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
 
   const onReady = useCallback((e) => (editor.current = e), [])
   // Seitenfenster speichert vor dem Schließen
-  if (flushRef) flushRef.current = flush
+  if (flushRef) flushRef.current = saveAll
+
+  // Titel von jemand anderem geändert, während die Seite offen ist
+  useEffect(() => {
+    if (live && !('title' in pending.current) && node.title !== savedTitle.current) setTitle((savedTitle.current = node.title))
+  }, [live, node.title])
 
   // Inhalt ersetzen (alte Fassung, Umwandeln): jetzigen Stand vorher sichern, dann Editor neu aufbauen
   async function replace(next) {
     try {
-      await flush()
+      await saveAll()
       await db.snapshot(node.id)
+      if (live && !isFree(next)) {
+        await live.replace(next)
+        return true
+      }
+      if (live) {
+        // Zur freien Seite: erst alles übertragen, dann ersetzen
+        await live.close()
+        await app.team.sync()
+      }
       await db.update(node.id, { body: next })
+      if (live !== null || book) reopen()
       setBody(next)
       setLatest(next)
       setReload((k) => k + 1)
@@ -185,7 +224,15 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
             <WarningCircle size={16} /> Nicht gespeichert, erneut versuchen
           </button>
         ) : (
-          <span className="text-xs text-faint" aria-live="polite">{status === 'saving' ? 'Speichert …' : 'Gespeichert'}</span>
+          <span className="text-xs text-faint" aria-live="polite">{status === 'saving' ? 'Speichert …' : offline ? 'Gespeichert, ohne Verbindung' : 'Gespeichert'}</span>
+        )}
+        {writers.length > 0 && (
+          <span className="flex shrink-0 items-center gap-1" aria-label={`Schreibt gerade: ${writers.map((w) => w.name).join(', ')}`} title={`Schreibt gerade: ${writers.map((w) => w.name).join(', ')}`}>
+            {writers.slice(0, 3).map((w) => (
+              <span key={w.user} style={{ background: w.color }} className="max-w-32 truncate rounded px-1.5 py-0.5 text-xs text-white">{w.name}</span>
+            ))}
+            {writers.length > 3 && <span className="text-xs text-muted">+{writers.length - 3}</span>}
+          </span>
         )}
         <IconButton label={node.favorite ? 'Aus Favoriten entfernen' : 'Zu Favoriten'} onClick={() => onSave(node.id, { favorite: node.favorite ? 0 : 1 })}>
           <Star size={16} weight={node.favorite ? 'fill' : 'regular'} className={node.favorite ? 'text-accent' : ''} />
@@ -198,7 +245,7 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
             <PushPin size={16} weight={windowed.pinned ? 'fill' : 'regular'} className={windowed.pinned ? 'text-accent' : ''} />
           </IconButton>
         )}
-        <IconButton label="Verlauf" onClick={() => (flush(), setHistory(!history))}>
+        <IconButton label="Verlauf" onClick={() => (saveAll(), setHistory(!history))}>
           <ClockCounterClockwise size={16} className={history ? 'text-accent' : ''} />
         </IconButton>
         <IconButton label="Mehr" onClick={(e) => setMenu({ x: e.clientX - 200, y: e.clientY + 12 })}>
@@ -211,12 +258,12 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
             )}
             {onPrint && (
               <>
-                <MenuItem icon={Printer} onClick={async () => (setMenu(null), await flush(), onPrint(node))}>Drucken …</MenuItem>
-                <MenuItem icon={FilePdf} onClick={async () => (setMenu(null), await flush(), onPrint(node, undefined, 'pdf'))}>Als PDF speichern …</MenuItem>
-                <MenuItem icon={FileDoc} onClick={async () => (setMenu(null), await flush(), onPrint(node, undefined, 'word'))}>Als Word speichern …</MenuItem>
+                <MenuItem icon={Printer} onClick={async () => (setMenu(null), await saveAll(), onPrint(node))}>Drucken …</MenuItem>
+                <MenuItem icon={FilePdf} onClick={async () => (setMenu(null), await saveAll(), onPrint(node, undefined, 'pdf'))}>Als PDF speichern …</MenuItem>
+                <MenuItem icon={FileDoc} onClick={async () => (setMenu(null), await saveAll(), onPrint(node, undefined, 'word'))}>Als Word speichern …</MenuItem>
               </>
             )}
-            {onWindow && <MenuItem icon={AppWindow} onClick={() => (flush(), setMenu(null), onWindow())}>In eigenem Fenster öffnen</MenuItem>}
+            {onWindow && <MenuItem icon={AppWindow} onClick={() => (saveAll(), setMenu(null), onWindow())}>In eigenem Fenster öffnen</MenuItem>}
             {windowed && <MenuItem icon={ArrowSquareIn} onClick={() => (setMenu(null), windowed.onMain())}>Im Hauptfenster öffnen</MenuItem>}
             {app.pinPage && (
               <MenuItem icon={PushPin} onClick={() => (setMenu(null), app.pinPage(node.id))}>{app.isPinned(node.id) ? 'Reiter lösen' : 'Reiter anpinnen'}</MenuItem>
@@ -238,7 +285,7 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
               </MenuItem>
             )}
             {/^\s*- \[ \] /m.test(latest ?? body ?? '') && (
-              <MenuItem icon={ListChecks} onClick={() => (flush(), setMenu(null), setChecklist(true))}>Checkliste als LOP-Punkte anlegen</MenuItem>
+              <MenuItem icon={ListChecks} onClick={async () => (setMenu(null), await saveAll(), setChecklist(true))}>Checkliste als LOP-Punkte anlegen</MenuItem>
             )}
             <div className="my-1 border-t border-line" />
             <MenuItem icon={Trash} danger onClick={() => (flush(), setMenu(null), onRemove(node.id))}>In den Papierkorb</MenuItem>
@@ -292,7 +339,7 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
         )}
         {loadError ? (
           <p className="text-danger">Die Seite konnte nicht geladen werden.</p>
-        ) : body === null ? (
+        ) : body === null || (live === undefined && !free) ? (
           <div aria-hidden className="space-y-3">
             <div className="h-4 w-3/4 rounded bg-hover" />
             <div className="h-4 w-1/2 rounded bg-hover" />
@@ -311,11 +358,24 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
         ) : free ? (
           <FreeCanvas key={reload} body={body} editable={!fixed} onChange={(md) => (setLatest(md), queue({ body: md }))} />
         ) : (
-          <Editor key={reload} markdown={body} editable={!fixed} onChange={(md) => (setLatest(md), queue({ body: md }), node.kind === 'row' && patchTasks(md))} onReady={onReady} />
+          live ? (
+            <Editor
+              key={liveId} live={live} editable={!readOnly} onReady={onReady}
+              onChange={(md, mine) => {
+                setLatest(md)
+                if (!mine) return
+                wroteRef.current = true
+                setStatus('saving')
+                live.typed()
+              }}
+            />
+          ) : (
+            <Editor key={reload} markdown={body} editable={!fixed} onChange={(md) => (setLatest(md), queue({ body: md }), node.kind === 'row' && patchTasks(md))} onReady={onReady} />
+          )
         )}
       </article>
     </div>
-    {history && <History nodeId={node.id} current={latest ?? body ?? ''} onRestore={(v) => replace(v.body).then((ok) => ok && setHistory(false))} onClose={() => setHistory(false)} />}
+    {history && <History nodeId={node.id} team={book && !book.problem ? book.id : null} canRestore={!readOnly && !holder} current={latest ?? body ?? ''} onRestore={(v) => replace(v.body).then((ok) => ok && setHistory(false))} onClose={() => setHistory(false)} />}
     </div>
   )
 }
