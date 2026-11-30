@@ -33,10 +33,11 @@ function alike(a, b) {
   if (!a.isTextblock) return a.childCount > 0 && kids(a).some((x) => kids(b).some((y) => x.eq(y) || (x.childCount < 4 && alike(x, y))))
   const [x, y] = [a.textContent, b.textContent]
   const max = Math.min(x.length, y.length)
-  let same = 0
-  while (same < max && x[same] === y[same]) same++
-  for (let i = 1; same < max && i <= max - same && x.at(-i) === y.at(-i); i++) same++
-  return same >= max * 0.7
+  let start = 0
+  while (start < max && x[start] === y[start]) start++
+  let end = 0
+  while (end < max - start && x.at(-end - 1) === y.at(-end - 1)) end++
+  return start + end >= max * 0.7
 }
 
 // Zwischenstände von a nach b, die sich jeweils nur an einer Stelle unterscheiden. In einem Schritt würde updateYFragment
