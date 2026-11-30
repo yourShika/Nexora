@@ -1,6 +1,6 @@
 # Nexora-Server
 
-Gemeinsamer Server für das Team. Stand 0.60.0: Anmeldung mit Microsoft, Team-Notizbücher mit Rechten, Bildern, Anhängen, gemeinsamem Schreiben und Zuweisen, Weboberfläche für Benutzer, Rollen, Einladungen und Rechte, Mailversand, Sicherung und Protokoll. Private Notizen bleiben immer auf dem eigenen PC.
+Gemeinsamer Server für das Team. Stand 0.61.0: Anmeldung mit Microsoft, Team-Notizbücher mit Rechten, Bildern, Anhängen, gemeinsamem Schreiben und Zuweisen, Weboberfläche für Benutzer, Rollen, Einladungen und Rechte, Mailversand, Sicherung und Protokoll. Private Notizen bleiben immer auf dem eigenen PC.
 
 Ein Container ohne eigene Datenbank daneben. Alle Daten liegen im Volume `/data`.
 
@@ -38,7 +38,7 @@ Aus der **Übersicht** der App-Registrierung braucht der Server die **Anwendungs
 | Variable | Pflicht | Bedeutung |
 |---|---|---|
 | `NEXORA_TENANT_ID`, `NEXORA_CLIENT_ID` | ja | aus der App-Registrierung |
-| `NEXORA_PUBLIC_URL` | für Einladungen | `https://`-Adresse ohne Unterordner, steht in den Links |
+| `NEXORA_PUBLIC_URL` | für Einladungen | `https://`-Adresse ohne Unterordner, steht in den Links und im Namen des Installers |
 | `NEXORA_ADMIN_IDS` | für den Start | Objekt-IDs; wirken nur, solange es keinen aktiven Administrator gibt |
 | `NEXORA_SECRET_KEY` | für ein SMTP-Passwort | mindestens 32 zufällige Zeichen |
 | `APP_PORT`, `NEXORA_VERSION`, `TZ` | nein | Port auf dem Host (8092), Image-Version (`latest`), Zeitzone (`Europe/Berlin`) |
@@ -52,12 +52,23 @@ Aus der **Übersicht** der App-Registrierung braucht der Server die **Anwendungs
 Alles Weitere stellst du in der Weboberfläche ein. Es gilt sofort und übersteht Neustart und Update.
 
 - **Benutzer:** Rolle ändern, sperren, einladen. Eine Sperre gilt sofort, auch für laufende Anmeldungen. Den letzten aktiven Administrator kann niemand herabstufen oder sperren.
-- **Einladungen:** Der Link gilt einmal und standardmäßig 7 Tage. Gespeichert ist nur ein Prüfwert, darum zeigt Nexora den Link nur einmal an. „Erneut senden“ erzeugt einen neuen, der alte gilt dann nicht mehr. Meldet sich ein anderes Konto an als das eingeladene (Alias, Gast, weitergeleiteter Link), muss ein Administrator bestätigen.
+- **Einladungen:** Der Link gilt einmal und standardmäßig 7 Tage. Gespeichert ist nur ein Prüfwert, darum zeigt Nexora den Link nur einmal an. „Erneut senden“ erzeugt einen neuen, der alte gilt dann nicht mehr. Wer als **Mitglied** eingeladen ist, braucht nur die Desktop-App: Meldet sich die Person mit der eingeladenen Adresse an, gilt die Einladung ohne den Link. Dafür zählt der Anmeldename aus Entra (`preferred_username`, ersatzweise `upn`). **Administratoren** müssen den Link im Browser öffnen. Dort nehmen auch alle mit einer anderen Adresse an (Alias, Gast, weitergeleiteter Link). Passt ihre Adresse nicht zur Einladung, muss ein Administrator bestätigen.
 - **Einstellungen → Zugang:** nur Eingeladene (Standard) oder alle, die sich bei der Entra-App anmelden dürfen.
 - **Einstellungen → E-Mail:** SMTP mit STARTTLS, TLS oder ohne Verschlüsselung. Ohne Verschlüsselung nimmt Nexora keine Anmeldedaten an. Änderst du Server, Port, Verschlüsselung oder Benutzername, musst du das Passwort neu eingeben.
 - **Einstellungen → Sicherung:** Uhrzeit, Anzahl, an oder aus, „Jetzt sichern“ (Standard: 02:00 Uhr, 14 Stück).
 - **Notizbücher:** alle sehen ihre eigenen und die mit ihnen geteilten Notizbücher. Wer ein Notizbuch verwalten darf, vergibt die Rechte für Personen und für eigene Entra-Gruppen. Administratoren sehen zusätzlich Name, Inhaber und Rechte aller Team-Notizbücher und können den Inhaber wechseln. Inhalte sehen sie nur mit eigenem Recht.
 - **Protokoll:** wer wann was geändert hat, ohne Passwörter, Links und Inhalte.
+
+### Nexora verteilen
+
+`https://nexora.firma.local/app` bietet den Windows-Installer passend zur Version des Servers an, ohne Anmeldung. Dieselbe Anleitung steht auf der Einladungsseite für Mitglieder. Bei **Alle, die Entra zulässt** genügt diese Adresse, eine Einladung ist nicht nötig.
+
+- Der Installer liegt im Image. Für den Download brauchen weder Server noch PCs Zugriff auf GitHub. App-Updates kommen weiter von dort.
+- Er ist Byte für Byte derselbe wie auf GitHub. Beim Bau des Images werden seine Signatur und sein signierter Dateiname geprüft. Die SHA-256-Prüfsumme steht auf der Seite.
+- Die Adresse aus `NEXORA_PUBLIC_URL` steht nur im Dateinamen, zum Beispiel `Nexora-Setup--nexora.firma.local.exe`. Die App trägt sie ein, wenn noch keine gespeichert ist. Anmelden muss man sich immer selbst. Wird die Datei umbenannt, fehlt die Adresse. Ein Zusatz wie `(1)` schadet nicht.
+- Der Installer hat **keine Windows-Signatur**. Windows kann beim Start warnen (SmartScreen). Sperrt eure Richtlinie solche Dateien, muss die IT ihn freigeben.
+- Die `.msi` auf GitHub (z. B. für Intune oder Gruppenrichtlinien) bringt keine Adresse mit.
+- Selbst gebaute Images enthalten keinen Installer. Soll er dabei sein, vor dem Bau `Nexora_<Version>_x64-setup.exe` nach `server/download/` legen. Sonst verweist die Seite auf GitHub.
 
 ### Rechte an Notizbüchern
 
@@ -102,7 +113,7 @@ Die Desktop-Apps merken, dass der Server auf einem älteren Stand ist, und führ
 
 ## 5. In der Desktop-App verbinden
 
-**Einstellungen → Team-Server:** Adresse eintragen (`https://nexora.firma.local`), **Anmelden**. Der Browser öffnet die Microsoft-Anmeldung; danach zeigt Nexora „Angemeldet als …“. Die Anmeldung bleibt gespeichert, verschlüsselt mit Windows (DPAPI, nur für den eigenen Benutzer).
+Kommt der Installer vom Team-Server, ist die Adresse meist schon eingetragen. Die Einrichtung zeigt sie beim ersten Start an, bei vorhandenen Installationen erscheint einmal ein Hinweis. Sonst: **Einstellungen → Team-Server**, Adresse eintragen (`https://nexora.firma.local`), **Mit Microsoft anmelden**. Die App öffnet nur Anmeldeseiten von Microsoft. Der Browser öffnet die Microsoft-Anmeldung; danach zeigt Nexora „Angemeldet als …“. Die Anmeldung bleibt gespeichert, verschlüsselt mit Windows (DPAPI, nur für den eigenen Benutzer).
 
 **Server und Apps müssen zusammenpassen:** Ab 0.58.0 brauchen der Server und alle Apps mindestens Version 0.58.0. Zuerst den Server aktualisieren, dann die Apps. Ältere Apps können ihre Änderungen so lange nicht übertragen, sie bleiben auf dem PC und kommen nach dem Update. Zum Teilen: Rechtsklick auf das Notizbuch, **Teilen …**. Notizbücher aus dem Bereich Privat und solche mit einer Verbindung zu OneNote oder Obsidian lassen sich nicht teilen. Verschiebe sie zuerst in den Bereich Arbeit oder löse die Verbindung.
 
@@ -124,4 +135,4 @@ npm test --workspace=nexora-server
 npm run build:web
 ```
 
-Server lokal starten (Port 8080, mit der gebauten Weboberfläche): in `server/` mit `NEXORA_TENANT_ID=… NEXORA_CLIENT_ID=… DATA_DIR=./data npm start`. Aufbau: `access.js` Konten, Rollen und Einladungen; `notebooks.js` Team-Notizbücher mit Rechten und Abgleich; `texts.js` gemeinsame Texte und frühere Fassungen; `live.js` offene Anfragen; `assign.js` Zuweisungen; `editors` (in `texts.js`) wer zuletzt geschrieben hat; `files.js` Bilder und Anhänge; `settings.js` Einstellungen mit Standardwerten; `mail.js`, `backup.js`, `crypt.js`, `db.js`; `app.js` die API; `web/` die Oberfläche mit den Farben aus `src/tokens.css`, der Auswahlliste `src/Select.jsx` und den Rechten `src/Shares.jsx` aus der Desktop-App. Das Gegenstück in der App ist `src/teamsync.js`; `src/teamsync.test.js` prüft beide zusammen.
+Server lokal starten (Port 8080, mit der gebauten Weboberfläche): in `server/` mit `NEXORA_TENANT_ID=… NEXORA_CLIENT_ID=… DATA_DIR=./data npm start`. Aufbau: `access.js` Konten, Rollen und Einladungen; `notebooks.js` Team-Notizbücher mit Rechten und Abgleich; `texts.js` gemeinsame Texte und frühere Fassungen; `live.js` offene Anfragen; `assign.js` Zuweisungen; `download.js` Installer der Desktop-App; `editors` (in `texts.js`) wer zuletzt geschrieben hat; `files.js` Bilder und Anhänge; `settings.js` Einstellungen mit Standardwerten; `mail.js`, `backup.js`, `crypt.js`, `db.js`; `app.js` die API; `web/` die Oberfläche mit den Farben aus `src/tokens.css`, der Auswahlliste `src/Select.jsx` und den Rechten `src/Shares.jsx` aus der Desktop-App. Das Gegenstück in der App ist `src/teamsync.js`; `src/teamsync.test.js` prüft beide zusammen.

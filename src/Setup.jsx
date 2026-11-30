@@ -78,7 +78,7 @@ function NotebookStep({ first, others, name, onName, choice, onChoice, applied, 
 
 // Einrichtung: beim ersten Start einer neuen Installation von selbst, sonst über das Menü unten links.
 // Profil, Aussehen und Tasten gelten sofort; nur das Notizbuch wird mit „Weiter“ angelegt
-export default function Setup({ first, actions, hotkeys, hotkeyBusy, onHotkey, onClose }) {
+export default function Setup({ first, server, actions, hotkeys, hotkeyBusy, onHotkey, onClose }) {
   const [step, setStep] = useState(0)
   const [team, setTeam] = useState(false)
   const [name, setName] = useState(first ? 'Mein Notizbuch' : '')
@@ -139,11 +139,19 @@ export default function Setup({ first, actions, hotkeys, hotkeyBusy, onHotkey, o
           {id === 'benutzer' && (
             <>
               {first && <p className="mb-5">Ein paar Angaben, dann kann es losgehen. Alles lässt sich später unter Einstellungen ändern.</p>}
+              {first && server && (
+                <>
+                  <p className="mb-4">Dein Team-Server ist schon eingetragen: <strong className="break-words">{server}</strong>. Gehört die Adresse zu deiner Firma, melde dich gleich hier an. Das geht auch später unter Einstellungen.</p>
+                  <TeamSection />
+                </>
+              )}
               <ProfileSection />
-              <details onToggle={(e) => setTeam(e.currentTarget.open)} className="-mt-4">
-                <summary className="cursor-pointer select-none rounded text-muted hover:text-text">Mit einem Team-Server verbinden (optional)</summary>
-                {team && <div className="mt-3"><TeamSection /></div>}
-              </details>
+              {!(first && server) && (
+                <details onToggle={(e) => setTeam(e.currentTarget.open)} className="-mt-4">
+                  <summary className="cursor-pointer select-none rounded text-muted hover:text-text">Mit einem Team-Server verbinden (optional)</summary>
+                  {team && <div className="mt-3"><TeamSection /></div>}
+                </details>
+              )}
             </>
           )}
           {id === 'aussehen' && <ThemeChoice />}

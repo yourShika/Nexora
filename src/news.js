@@ -2,6 +2,19 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.61.0',
+    date: '2026-11-30',
+    title: 'Einfacher ins Team',
+    items: [
+      '**Einladung mit Download:** Eingeladene Mitglieder laden Nexora über den Link in der Einladung direkt vom Team-Server herunter. Dort steht auch, wie es weitergeht. Ohne Einladung geht es über die Adresse des Servers mit /app am Ende.',
+      '**Team-Server schon eingetragen:** Der Installer vom Team-Server bringt dessen Adresse im Dateinamen mit. Nexora trägt sie ein, wenn noch keine gespeichert ist. Benenne die Datei deshalb vor dem Installieren nicht um. Anmelden musst du dich immer selbst.',
+      '**Ohne Umweg über den Browser:** Meldest du dich in Nexora mit der eingeladenen Microsoft-Adresse an, gilt die Einladung automatisch. Administratoren, Gäste und Personen mit einer anderen Adresse nehmen sie weiter über den Link im Browser an.',
+      '**Aufgeräumt:** „Weboberfläche öffnen“ sehen nur noch Administratoren. Mitglieder können die Weboberfläche über ihre Adresse weiter nutzen.',
+      '**Sicherer:** Nexora öffnet zur Anmeldung nur noch echte Microsoft-Seiten, auch wenn ein fremder Team-Server etwas anderes vorgibt.',
+      '**Wichtig:** Dafür muss der Team-Server mindestens Version 0.61.0 haben.',
+    ],
+  },
+  {
     version: '0.60.0',
     date: '2026-11-30',
     title: 'Runbooks im Team',

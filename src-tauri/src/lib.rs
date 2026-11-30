@@ -221,6 +221,7 @@ pub fn run() {
             clip::snap_layouts,
             admin::open_admin_link,
             team::team_status,
+            team::team_preset,
             team::team_logout,
             team::team_request,
             team::team_file_stat,

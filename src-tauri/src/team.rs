@@ -61,6 +61,51 @@ fn server_url(s: &str) -> Result<String, String> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
+// Der Server sagt der App, wo sie sich anmelden soll. Ein fremder Server darf sie nur zu Microsoft schicken, nie auf eine
+// nachgebaute Seite. Für Tests auf diesem PC geht auch eine lokale Adresse, aber nur von einem lokalen Server
+fn check_authority(server: &str, authority: &str) -> Result<(), String> {
+    let parse = |s: &str| url::Url::parse(s).ok();
+    let local = |u: &url::Url| matches!(u.host_str(), Some("localhost" | "127.0.0.1"));
+    let url = parse(authority).ok_or("Der Team-Server nennt eine ungültige Anmeldeadresse")?;
+    let microsoft = url.scheme() == "https"
+        && matches!(url.host_str(), Some("login.microsoftonline.com" | "login.microsoftonline.us" | "login.partner.microsoftonline.cn"))
+        && url.port().is_none()
+        && url.username().is_empty();
+    if microsoft || (url.scheme() == "http" && local(&url) && parse(server).is_some_and(|s| local(&s))) {
+        return Ok(());
+    }
+    Err("Der Team-Server leitet zur Anmeldung nicht zu Microsoft. Aus Sicherheitsgründen wird nichts geöffnet. Prüfe die Adresse des Servers.".into())
+}
+
+// Adresse aus dem Namen des Installers: "Nexora-Setup--nexora.firma.local_p8443.exe" (server/download.js). Was Browser und
+// Windows beim zweiten Herunterladen oder Kopieren anhängen, zum Beispiel " (1)", zählt nicht
+fn preset(name: &str) -> Option<String> {
+    const START: &str = "Nexora-Setup--";
+    let name = name.trim();
+    if !name.get(..START.len())?.eq_ignore_ascii_case(START) {
+        return None;
+    }
+    let rest: String = name[START.len()..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')).collect();
+    let rest = rest.to_ascii_lowercase();
+    let rest = rest.strip_suffix(".exe").unwrap_or(&rest);
+    let (host, port) = match rest.split_once("_p") {
+        Some((host, port)) => (host, Some(port.parse::<u16>().ok().filter(|p| *p > 0)?)),
+        None => (rest, None),
+    };
+    let edge = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+    if host.contains('_') || host.contains("..") || !edge(host.chars().next()) || !edge(host.chars().last()) {
+        return None;
+    }
+    server_url(&port.map_or(format!("https://{host}"), |p| format!("https://{host}:{p}"))).ok()
+}
+
+// Nur ein Vorschlag für die Einstellung "team-server". Die App übernimmt ihn nur, wenn noch keine Adresse gespeichert ist
+#[tauri::command]
+pub fn team_preset() -> Option<String> {
+    let file = std::env::current_exe().ok()?.parent()?.join("team-server.txt");
+    preset(&std::fs::read_to_string(file).ok()?)
+}
+
 fn random(bytes: usize) -> String {
     let mut b = vec![0u8; bytes];
     getrandom::fill(&mut b).expect("Zufallszahlen");
@@ -190,6 +235,7 @@ pub async fn team_login(app: AppHandle, team: State<'_, Team>, server: String) -
     // Ein anderer Dienst unter der Adresse antwortet mit 404 oder HTML: verständlich melden
     let other = |e: String| if e.starts_with("Server nicht erreichbar") { e } else { "Unter dieser Adresse läuft kein Nexora-Server".to_string() };
     let cfg: Config = serde_json::from_value(get_json(&http, &format!("{server}/api/config"), None).await.map_err(other)?).map_err(|_| "Unter dieser Adresse läuft kein Nexora-Server")?;
+    check_authority(&server, &cfg.authority)?;
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let redirect = format!("http://localhost:{}", listener.local_addr().map_err(|e| e.to_string())?.port());
     let (verifier, state) = (random(32), random(16));
@@ -473,6 +519,43 @@ mod tests {
         assert!(server_url("http://nexora.firma.local").is_err());
         assert!(server_url("http://localhost:8093").is_ok());
         assert!(server_url("kein url").is_err());
+    }
+
+    #[test]
+    fn anmeldung_nur_bei_microsoft() {
+        let server = "https://nexora.firma.local";
+        for ok in ["https://login.microsoftonline.com/t", "https://login.microsoftonline.us/t", "https://login.partner.microsoftonline.cn/t"] {
+            assert!(check_authority(server, ok).is_ok(), "{ok}");
+        }
+        for bad in [
+            "https://login.microsoftonline.com.boese.example/t", "https://boese.example/login.microsoftonline.com", "https://login.microsoftonline.com@boese.example/t",
+            "https://x@login.microsoftonline.com/t", "https://login.microsoftonline.com:8443/t", "http://login.microsoftonline.com/t",
+            "file://boese/x", "javascript:alert(1)", "http://localhost:1234", "http://127.0.0.1:1234", "",
+        ] {
+            assert!(check_authority(server, bad).is_err(), "{bad}");
+        }
+        assert!(check_authority("http://127.0.0.1:8093", "http://127.0.0.1:8094").is_ok());
+        assert!(check_authority("http://127.0.0.1:8093", "https://boese.example").is_err());
+    }
+
+    #[test]
+    fn adresse_aus_dem_namen_des_installers() {
+        let host = Some("https://nexora.firma.local".to_string());
+        for name in [
+            "Nexora-Setup--nexora.firma.local.exe", "nexora-setup--NEXORA.firma.local.EXE", "Nexora-Setup--nexora.firma.local (1).exe",
+            "Nexora-Setup--nexora.firma.local(2).exe", "Nexora-Setup--nexora.firma.local - Kopie.exe", "Nexora-Setup--nexora.firma.local.exe\r\n",
+        ] {
+            assert_eq!(preset(name), host, "{name}");
+        }
+        assert_eq!(preset("Nexora-Setup--nexora.firma.local_p8443 (1).exe").as_deref(), Some("https://nexora.firma.local:8443"));
+        assert_eq!(preset("Nexora-Setup--xn--bcher-kva.example.test.exe").as_deref(), Some("https://xn--bcher-kva.example.test"));
+        for name in [
+            "", "Nexora-Setup.exe", "Nexora_0.61.0_x64-setup.exe", "Nexora-Setup--.exe", "Nexora-Setup-- x.exe", "Nexora-Setup--@boese.example.exe",
+            "Nexora-Setup--a..b.exe", "Nexora-Setup---a.exe", "Nexora-Setup--a_b.exe", "Nexora-Setup--a_p0.exe", "Nexora-Setup--a_p99999.exe",
+            "Nexora-Setup--a_px.exe", "Nexora-Setup-ä",
+        ] {
+            assert_eq!(preset(name), None, "{name}");
+        }
     }
 
     #[test]

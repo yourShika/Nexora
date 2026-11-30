@@ -164,7 +164,17 @@ export default function App() {
   const [peopleSaved, setPeopleSaved] = useState([]) // Personenliste mit Farben (Einstellung "personen")
   const [profile, setProfile] = useState({ name: '', color: 'petrol' }) // Benutzer-Anzeige unten links (Einstellung "profil")
   const [news, setNews] = useState(null) // Version, deren Neuigkeiten gerade offen sind
-  const [setup, setSetup] = useState(null) // Einrichtung offen: { first } (first = neue Installation)
+  const [setup, setSetup] = useState(null) // Einrichtung offen: { first, server } (first = neue Installation, server = schon eingetragener Team-Server)
+  // Adresse des Team-Servers aus dem Namen des Installers (team_preset): nur, wenn noch keine gespeichert ist.
+  // Angemeldet wird nie von selbst. Gibt die eingetragene Adresse zurück
+  async function presetServer(first) {
+    const saved = await db.getSetting('team-server')
+    const server = saved || windowPage ? null : await invoke('team_preset').catch(() => null)
+    if (!server) return saved
+    await db.setSetting('team-server', server)
+    if (!first) setNotice({ text: `Der Team-Server ${server} ist jetzt eingetragen. Gehört die Adresse zu deiner Firma, melde dich dort an.`, label: 'Team-Server', run: () => slashApp.current?.openTeamSettings() })
+    return server
+  }
   const [tour, setTour] = useState(null) // Rundgang läuft: { stations, back } (back = Ansicht davor)
   const [appVersion, setAppVersion] = useState('')
   const areaValue = area === 'privat' ? 'privat' : null // so steht er am obersten Knoten
@@ -559,7 +569,12 @@ export default function App() {
         for (let n = byId.get(start?.parent_id); n; n = byId.get(n.parent_id)) up.push(n.id)
         setExpanded((s) => new Set([...s, ...up]))
         // Neue Installation: Einrichtung zeigen, bis sie beendet ist (auch wenn Nexora zwischendurch zugeht)
-        db.getSetting('einrichtung').then((v) => v === 'offen' && setSetup({ first: true })).catch(() => {})
+        db.getSetting('einrichtung')
+          .then(async (v) => {
+            const server = await presetServer(v === 'offen')
+            if (v === 'offen') setSetup({ first: true, server })
+          })
+          .catch(() => {})
         // Text in Bildern und Anhängen erst, wenn die App steht; läuft still im Hintergrund
         setTimeout(indexText, 5000)
         return restoreWindows((id) => !!VIEWS[id] || all.some((n) => n.id === id && !n.deleted_at)).then((ids) => setWindows(new Set(ids)))
@@ -2075,6 +2090,7 @@ export default function App() {
         // vor dem OneNote-Dialog, der aus dem Assistenten heraus darüber aufgeht
         <Setup
           first={setup.first}
+          server={setup.server}
           actions={actions}
           hotkeys={hotkeys}
           hotkeyBusy={hotkeyBusy}

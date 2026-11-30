@@ -164,6 +164,14 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
   - Anzeige: `CodeReview.jsx` (Zeilenvergleich gemeinsam mit dem Verlauf), Fokus auf „Abbrechen“, unsichtbare und umkehrende Zeichen sichtbar (`visible`).
   - Tests: `codecheck.test.js`, `server/editors.test.js` und Angriffsfälle mit mehreren PCs in `teamsync.test.js`. Zur Gegenprobe abgeschaltet, schlugen die passenden Tests fehl. An einer Kopie echter Daten mit dem echten Editor: 2.836 gemeinsam bearbeitbare Seiten ohne Fehlalarm, ein zusätzlicher Codeblock fällt auf jeder auf.
   - Grenzen: Namen gibt es je Seite, nicht je Codeblock. Auf freien Seiten mit Code in mehreren Kästen erkennt Nexora den Stand nicht und fragt nach jeder Codeänderung, sobald dort jemand anderes geschrieben hat. Kopieren, auch mit Strg+C, fragt nicht. Was man selbst kopiert oder in private Notizbücher verschiebt, gilt als eigener Code. Beendet der Inhaber das Teilen, ist sein Notizbuch wieder privat und fragt nicht mehr.
+- **0.61.0 (Wunsch vom 2026-11-30):** Einladung mit Download der App und schon eingetragenem Team-Server.
+  - Annehmen: `enter()` in `access.js` nimmt eine offene Einladung als Mitglied an, wenn der Anmeldename aus dem geprüften Token zur eingeladenen Adresse passt. Das Feld `email` zählt nicht. Administratorrechte gibt es nur mit dem geheimen Link.
+  - Download: `server/download.js` mit `GET /api/app` und `GET /api/app/download`, beide ohne Anmeldung, weil derselbe Installer öffentlich auf GitHub liegt. Die Seite ist `/app` (`web/Download.jsx`), für Mitglieder steht sie auch auf der Einladungsseite. Der Link in der Mail führt immer auf die Seite, nie direkt zur `.exe`.
+  - Voreinstellung: Der Installer bleibt Byte für Byte gleich, nur sein Name enthält die Adresse aus `NEXORA_PUBLIC_URL` (`Nexora-Setup--host[_pPort].exe`). Beim Installieren schreibt `windows/hooks.nsh` diesen Namen nach `team-server.txt`. `team_preset` in `team.rs` liest und prüft ihn. Die App speichert die Adresse nur, wenn noch keine da ist, und meldet nie von selbst an.
+  - Image: Beim Release lädt der Workflow genau diesen Installer. `tools/installer-check.mjs` prüft die minisign-Signatur mit dem Schlüssel des Updaters und den signierten Dateinamen, damit auch kein älterer Installer untergeschoben werden kann. Ohne Release liegt kein Installer im Image, die Seite verweist dann auf GitHub.
+  - Sicherheit: Die App prüft die Anmeldeadresse, die der Server nennt (`check_authority`). Erlaubt sind nur Anmeldeseiten von Microsoft. Vorher hätte ein fremder Server eine nachgebaute Seite öffnen können.
+  - Tests: `server/download.test.js`, `tools/installer-check.test.mjs` und Rust-Tests in `team.rs`. Die Hook-Datei ist mit einem eigenen kleinen NSIS-Testinstaller geprüft, die Signaturprüfung auch mit dem echten Installer 0.60.0.
+  - Grenzen: Wird die Datei umbenannt oder hat der Server z. B. eine IPv6-Adresse, muss man die Adresse selbst eintragen. Die `.msi` bringt keine Adresse mit. Der Installer hat keine Windows-Signatur, darum kann SmartScreen warnen.
 - Offen in Stufe 4: OneNote zurückschreiben (nach Test des Lesens durch den Nutzer); Outlook-Termine in der Zeitleiste; bei Umstieg auf das neue Outlook auf Graph wechseln
 
 ## Stufe 5 – Team (Plan, abgestimmt am 2026-10-29, erweitert am 2026-11-30)
@@ -179,6 +187,9 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 - **Team-Punkte (2026-11-30):** in Heute, Erinnerungen und Outlook zählen nur eigene und freie; Listen und Kalender zeigen alles
 - **Meldung (2026-11-30):** nur bei neuer Zuweisung durch andere, mehrere zusammengefasst
 - **Eingang (2026-11-30):** „Dir zugewiesen“ bleibt, bis es gesehen ist, auf allen PCs
+- **Einladung annehmen (2026-11-30):** Mitglieder automatisch bei der ersten Anmeldung mit der eingeladenen Adresse, alle anderen über den Link im Browser
+- **Installer (2026-11-30):** im Server-Image, die Adresse des Servers steht im Dateinamen
+- **Weboberfläche für Mitglieder (2026-11-30):** bleibt nutzbar, wird aber in Einladung und App nicht mehr angeboten
 - **Fremder Code:** wurde ein Codeblock seit deinem letzten Lauf von jemand anderem geändert, zeigt Nexora vor dem Ausführen wer und den Unterschied und fragt nach
 - **Wann fragen (2026-11-30):** wenn der Code anders ist und seitdem jemand anderes an der Seite geschrieben hat; außerdem einmal beim ersten Lauf, wenn andere geschrieben haben
 - **Wo fragen (2026-11-30):** Ausführen, Als Admin und Snippet-Auswahl; Kopieren nicht

@@ -209,7 +209,8 @@ export function TeamSection() {
             Angemeldet als <strong>{user.name}</strong>
             {user.email ? ` (${user.email})` : ''} bei {status.server}
           </span>
-          <button onClick={() => openUrl(status.server).catch((e) => setError(String(e)))} className="rounded-md border border-line px-3 py-1.5 hover:bg-hover">Weboberfläche öffnen</button>
+          {/* Mitglieder brauchen die Weboberfläche nicht, sie ist zum Verwalten da */}
+          {user.role === 'admin' && <button onClick={() => openUrl(status.server).catch((e) => setError(String(e)))} className="rounded-md border border-line px-3 py-1.5 hover:bg-hover">Weboberfläche öffnen</button>}
           <button onClick={logout} className="rounded-md border border-line px-3 py-1.5 hover:bg-hover">Abmelden</button>
         </div>
       ) : (
@@ -222,7 +223,7 @@ export function TeamSection() {
             className="w-80 max-w-full rounded-md border border-line bg-raised px-3 py-1.5 outline-none focus:border-accent"
           />
           <button disabled={!server.trim() || !!busy} onClick={login} className="rounded-md bg-accent px-3 py-1.5 font-medium text-white disabled:opacity-50 dark:text-bg">
-            Anmelden
+            Mit Microsoft anmelden
           </button>
         </div>
       )}
