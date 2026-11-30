@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createServer, openDb } from './app.js'
 import { startBackups } from './backup.js'
+import { cleanUploads } from './files.js'
 
 const env = process.env
 const stop = (message) => {
@@ -42,6 +43,7 @@ const dataDir = env.DATA_DIR || './data'
 const publicDir = fileURLToPath(new URL('./public', import.meta.url))
 
 const db = openDb(dataDir)
+cleanUploads(dataDir)
 const stopBackups = startBackups(db, dataDir)
 const server = createServer({ tenant, clientId, authority, version, db, dataDir, publicUrl, adminIds, secretKey, publicDir })
 server.listen(port, () => console.log(`Nexora-Server ${version} auf Port ${port}`))

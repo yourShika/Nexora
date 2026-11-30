@@ -1,7 +1,8 @@
-// Sicherung der Datenbank nach <Daten>/backups. Liest bei jedem Lauf die gespeicherten Einstellungen
+// Sicherung der Datenbank, der Bilder und der Anhänge nach <Daten>/backups. Liest bei jedem Lauf die gespeicherten Einstellungen
 import { mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { audit, getSetting, setSetting, stamp } from './db.js'
+import { backupFiles } from './files.js'
 import { read } from './settings.js'
 
 const FILE = /^nexora-\d{8}-\d{6}\.db$/ // nur eigene Sicherungen aufräumen, nie "vor-migration-…"
@@ -26,6 +27,8 @@ export function runBackup(db, dir, { now = new Date(), actor = null } = {}) {
     const part = join(target, 'in-arbeit.tmp')
     rmSync(part, { force: true })
     db.prepare('VACUUM INTO ?').run(part)
+    // Danach: alles, worauf diese Datenbank verweist, liegt dann schon in <Daten>/files
+    backupFiles(dir)
     renameSync(part, join(target, file)) // erst fertig sichtbar, nie eine halbe Sicherung
     const last = { at, ok: true, file, size: statSync(join(target, file)).size }
     setSetting(db, 'backup.last', last)

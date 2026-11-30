@@ -8,22 +8,27 @@ import { keyStore, verifyToken } from './auth.js'
 import { listBackups, runBackup } from './backup.js'
 import { audit, getSetting, tx } from './db.js'
 import { HttpError } from './errors.js'
+import { receive, sendFile } from './files.js'
 import { invitationMail, sendMail } from './mail.js'
+import {
+  adminNotebooks, checkPath, createNotebook, endNotebook, fileInfo, getShares, holdPage, people, pull, push, putFile, setOwner, setShare, status,
+} from './notebooks.js'
 import { EMAIL, publicSmtp, read, save, smtpForSending } from './settings.js'
 import { staticFiles } from './static.js'
 
 export { openDb } from './db.js'
 
 const MAX_BODY = 64 * 1024
+const MAX_PUSH = 32 * 1024 * 1024
 const AUDIT_PAGE = 50
 
-async function readJson(req) {
+async function readJson(req, max) {
   if (!/^application\/json\b/i.test(req.headers['content-type'] ?? '')) throw new HttpError(415, 'Erwartet JSON')
   const parts = []
   let size = 0
   for await (const part of req) {
     size += part.length
-    if (size > MAX_BODY) throw new HttpError(413, 'Die Anfrage ist zu groß')
+    if (size > max) throw new HttpError(413, 'Die Anfrage ist zu groß')
     parts.push(part)
   }
   let body
@@ -110,7 +115,7 @@ export function createServer(cfg) {
     const where = []
     const args = []
     const area = query.get('area')
-    if (['user', 'invite', 'settings', 'backup'].includes(area)) (where.push('action LIKE ?'), args.push(`${area}.%`))
+    if (['user', 'invite', 'notebook', 'settings', 'backup'].includes(area)) (where.push('action LIKE ?'), args.push(`${area}.%`))
     const q = (query.get('q') ?? '').trim().slice(0, 100)
     if (q) {
       where.push("(actor LIKE ? ESCAPE '\\' OR target LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\')")
@@ -122,7 +127,20 @@ export function createServer(cfg) {
     return { entries: rows.slice(0, AUDIT_PAGE), more: rows.length > AUDIT_PAGE }
   }
 
-  // [Methode, Pfad, wer, Ablauf({ me, id, body, query })]; "wer" läuft vor allem anderen
+  // Dateien laufen als Strom, nicht als JSON. Recht und Pfad zuerst, erst dann werden Daten angenommen
+  async function upload({ me, id, query, req }) {
+    const path = checkPath(query.get('path'))
+    fileInfo(db, me, id, path, 'edit')
+    return putFile(db, me, id, path, { ...(await receive(cfg.dataDir, req, cfg.maxFile)), base: query.get('base') })
+  }
+  async function download({ me, id, query, res }) {
+    const file = fileInfo(db, me, id, query.get('path'))
+    if (!file) throw new HttpError(404, 'Diese Datei gibt es in dem Notizbuch nicht.', { code: 'file_missing' })
+    await sendFile(cfg.dataDir, res, file)
+  }
+
+  // [Methode, Pfad, wer, Ablauf({ me, id, body, query }), Besonderes]; "wer" läuft vor allem anderen.
+  // raw: der Ablauf liest oder schreibt den Datenstrom selbst; max: größere JSON-Anfrage erlaubt
   const ID = '([\\w-]{1,100})'
   const routes = [
     ['GET', '/health', null, () => (db.prepare('SELECT 1').get(), { ok: true, version: cfg.version })],
@@ -131,6 +149,21 @@ export function createServer(cfg) {
     ['GET', '/api/me', user, ({ me }) => me],
     ['POST', '/api/invitations/preview', null, ({ body }) => previewInvitation(db, body.token)],
     ['POST', '/api/invitations/accept', identity, ({ me, body }) => acceptInvitation(db, me, body.token)],
+    ['GET', '/api/people', user, ({ me }) => people(db, me)],
+    ['GET', '/api/notebooks', user, ({ me }) => status(db, me)],
+    ['POST', '/api/notebooks/status', user, ({ me, body }) => status(db, me, body.known)],
+    ['POST', '/api/notebooks', user, ({ me, body }) => createNotebook(db, me, body)],
+    ['DELETE', `/api/notebooks/${ID}`, user, ({ me, id }) => endNotebook(db, me, id)],
+    ['GET', `/api/notebooks/${ID}/shares`, user, ({ me, id }) => getShares(db, me, id)],
+    ['PUT', `/api/notebooks/${ID}/shares`, user, ({ me, id, body }) => setShare(db, me, id, body)],
+    ['PUT', `/api/notebooks/${ID}/owner`, user, ({ me, id, body }) => setOwner(db, me, id, body.user)],
+    ['GET', `/api/notebooks/${ID}/changes`, user, ({ me, id, query }) => pull(db, me, id, query.get('since') ?? '0')],
+    ['POST', `/api/notebooks/${ID}/changes`, user, ({ me, id, body }) => push(db, me, id, body), { max: MAX_PUSH }],
+    ['POST', `/api/notebooks/${ID}/editing`, user, ({ me, id, body }) => holdPage(db, me, id, body)],
+    ['PUT', `/api/notebooks/${ID}/files`, user, upload, { raw: true }],
+    ['GET', `/api/notebooks/${ID}/files`, user, download, { raw: true }],
+    ['GET', '/api/admin/notebooks', admin, () => ({ notebooks: adminNotebooks(db) })],
+    ['PUT', `/api/admin/notebooks/${ID}/owner`, admin, ({ me, id, body }) => setOwner(db, me, id, body.user, { asAdmin: true })],
     ['GET', '/api/admin/users', admin, () => ({ users: listUsers(db), invitations: listInvitations(db) })],
     ['PATCH', `/api/admin/users/${ID}`, admin, ({ me, id, body }) => changeUser(db, me, id, body)],
     ['POST', '/api/admin/invitations', admin, ({ me, body }) => (needUrl(), deliver(me, createInvitation(db, me, body)))],
@@ -163,7 +196,7 @@ export function createServer(cfg) {
       return settings()
     }],
     ['GET', '/api/admin/audit', admin, ({ query }) => auditPage(query)],
-  ].map(([method, path, guard, run]) => ({ method, match: new RegExp(`^${path}$`), guard, run }))
+  ].map(([method, path, guard, run, extra]) => ({ method, match: new RegExp(`^${path}$`), guard, run, ...extra }))
 
   return http.createServer(async (req, res) => {
     try {
@@ -174,8 +207,9 @@ export function createServer(cfg) {
       const route = here.find((r) => r.method === req.method)
       if (route) {
         const me = route.guard && (await route.guard(req))
-        const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req) : {}
-        return send(res, 200, (await route.run({ me, id: route.match.exec(path)[1], body, query: url.searchParams })) ?? { ok: true })
+        const body = !route.raw && ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req, route.max ?? MAX_BODY) : {}
+        const result = await route.run({ me, id: route.match.exec(path)[1], body, query: url.searchParams, req, res })
+        return res.headersSent ? undefined : send(res, 200, result ?? { ok: true })
       }
       if (here.length) return send(res, 405, { error: 'Das geht hier nicht' }, { allow: here.map((r) => r.method).join(', ') })
       if (!path.startsWith('/api/') && web(req, res, path)) return

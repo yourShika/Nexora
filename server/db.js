@@ -21,6 +21,34 @@ const MIGRATIONS = [
      id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, actor_id TEXT, actor TEXT NOT NULL,
      action TEXT NOT NULL, target TEXT NOT NULL DEFAULT '', detail TEXT NOT NULL DEFAULT '');
    CREATE INDEX audit_action ON audit(action, id)`,
+  // Team-Notizbücher. Jede Änderung an Einträgen, Verlauf oder Dateien bekommt die nächste Nummer (rev) des Notizbuchs;
+  // das Zeichen (token) je Nummer verrät, wenn der Server auf einen älteren Stand zurückgesetzt wurde.
+  // Entfernte Einträge bleiben mit Inhalt als gone = 1 stehen, damit lange abwesende PCs davon erfahren
+  `CREATE TABLE notebooks (
+     id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', owner_id TEXT NOT NULL, rev INTEGER NOT NULL DEFAULT 0,
+     created_at TEXT NOT NULL, ended_at TEXT);
+   CREATE TABLE revisions (notebook_id TEXT NOT NULL, rev INTEGER NOT NULL, token TEXT NOT NULL, PRIMARY KEY (notebook_id, rev)) WITHOUT ROWID;
+   CREATE TABLE shares (
+     notebook_id TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('user', 'group')), subject TEXT NOT NULL,
+     level TEXT NOT NULL CHECK (level IN ('read', 'edit', 'manage')), PRIMARY KEY (notebook_id, kind, subject)) WITHOUT ROWID;
+   CREATE TABLE nodes (
+     notebook_id TEXT NOT NULL, id TEXT NOT NULL, rev INTEGER NOT NULL, gone INTEGER NOT NULL DEFAULT 0,
+     kind TEXT NOT NULL CHECK (kind IN ('notebook', 'section', 'page', 'database', 'row')), parent_id TEXT,
+     title TEXT NOT NULL DEFAULT '', icon TEXT, color TEXT, cover TEXT, locked INTEGER NOT NULL DEFAULT 0, template INTEGER NOT NULL DEFAULT 0,
+     props TEXT, config TEXT, sort REAL NOT NULL DEFAULT 0, deleted_at TEXT, created_at TEXT NOT NULL,
+     body TEXT NOT NULL DEFAULT '', body_rev INTEGER NOT NULL DEFAULT 0, body_base INTEGER, body_device TEXT, updated_by TEXT NOT NULL,
+     PRIMARY KEY (notebook_id, id));
+   CREATE INDEX nodes_rev ON nodes(notebook_id, rev);
+   CREATE INDEX nodes_parent ON nodes(notebook_id, parent_id);
+   CREATE TABLE activity (
+     notebook_id TEXT NOT NULL, id TEXT NOT NULL, rev INTEGER NOT NULL, gone INTEGER NOT NULL DEFAULT 0, node_id TEXT NOT NULL,
+     kind TEXT NOT NULL CHECK (kind IN ('change', 'comment')), text TEXT NOT NULL, created_at TEXT NOT NULL,
+     author_id TEXT NOT NULL, author TEXT NOT NULL, PRIMARY KEY (notebook_id, id));
+   CREATE INDEX activity_rev ON activity(notebook_id, rev);
+   CREATE TABLE files (
+     notebook_id TEXT NOT NULL, path TEXT NOT NULL, rev INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL,
+     PRIMARY KEY (notebook_id, path));
+   CREATE INDEX files_rev ON files(notebook_id, rev)`,
 ]
 
 // Ortszeit für Dateinamen: JJJJMMTT-HHMMSS
