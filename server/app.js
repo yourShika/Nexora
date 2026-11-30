@@ -11,7 +11,8 @@ import { HttpError } from './errors.js'
 import { receive, sendFile } from './files.js'
 import { invitationMail, sendMail } from './mail.js'
 import {
-  adminNotebooks, checkPath, createNotebook, endNotebook, fileInfo, getShares, holdPage, people, pull, push, putFile, setOwner, setShare, status,
+  adminNotebooks, checkPath, createNotebook, endNotebook, fileInfo, getShares, holdPage, live, people, pull, push, putFile, setOwner, setShare, status,
+  version, versions, watchStatus,
 } from './notebooks.js'
 import { EMAIL, publicSmtp, read, save, smtpForSending } from './settings.js'
 import { staticFiles } from './static.js'
@@ -140,6 +141,7 @@ export function createServer(cfg) {
   }
 
   // [Methode, Pfad, wer, Ablauf({ me, id, body, query }), Besonderes]; "wer" läuft vor allem anderen.
+  // check() prüft Anmeldung und Konto noch einmal, für Anfragen, die offen bleiben
   // raw: der Ablauf liest oder schreibt den Datenstrom selbst; max: größere JSON-Anfrage erlaubt
   const ID = '([\\w-]{1,100})'
   const routes = [
@@ -151,7 +153,7 @@ export function createServer(cfg) {
     ['POST', '/api/invitations/accept', identity, ({ me, body }) => acceptInvitation(db, me, body.token)],
     ['GET', '/api/people', user, ({ me }) => people(db, me)],
     ['GET', '/api/notebooks', user, ({ me }) => status(db, me)],
-    ['POST', '/api/notebooks/status', user, ({ me, body }) => status(db, me, body.known)],
+    ['POST', '/api/notebooks/status', user, ({ me, body, ...open }) => watchStatus(db, me, body, open)],
     ['POST', '/api/notebooks', user, ({ me, body }) => createNotebook(db, me, body)],
     ['DELETE', `/api/notebooks/${ID}`, user, ({ me, id }) => endNotebook(db, me, id)],
     ['GET', `/api/notebooks/${ID}/shares`, user, ({ me, id }) => getShares(db, me, id)],
@@ -160,6 +162,9 @@ export function createServer(cfg) {
     ['GET', `/api/notebooks/${ID}/changes`, user, ({ me, id, query }) => pull(db, me, id, query.get('since') ?? '0')],
     ['POST', `/api/notebooks/${ID}/changes`, user, ({ me, id, body }) => push(db, me, id, body), { max: MAX_PUSH }],
     ['POST', `/api/notebooks/${ID}/editing`, user, ({ me, id, body }) => holdPage(db, me, id, body)],
+    ['POST', `/api/notebooks/${ID}/live`, user, ({ me, id, body, ...open }) => live(db, me, id, body, open), { max: MAX_PUSH }],
+    ['GET', `/api/notebooks/${ID}/versions`, user, ({ me, id, query }) => versions(db, me, id, query.get('node'))],
+    ['GET', `/api/notebooks/${ID}/version`, user, ({ me, id, query }) => version(db, me, id, query.get('id'))],
     ['PUT', `/api/notebooks/${ID}/files`, user, upload, { raw: true }],
     ['GET', `/api/notebooks/${ID}/files`, user, download, { raw: true }],
     ['GET', '/api/admin/notebooks', admin, () => ({ notebooks: adminNotebooks(db) })],
@@ -208,7 +213,7 @@ export function createServer(cfg) {
       if (route) {
         const me = route.guard && (await route.guard(req))
         const body = !route.raw && ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req, route.max ?? MAX_BODY) : {}
-        const result = await route.run({ me, id: route.match.exec(path)[1], body, query: url.searchParams, req, res })
+        const result = await route.run({ me, id: route.match.exec(path)[1], body, query: url.searchParams, req, res, check: () => route.guard(req) })
         return res.headersSent ? undefined : send(res, 200, result ?? { ok: true })
       }
       if (here.length) return send(res, 405, { error: 'Das geht hier nicht' }, { allow: here.map((r) => r.method).join(', ') })

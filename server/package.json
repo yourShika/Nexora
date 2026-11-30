@@ -7,6 +7,7 @@
     "test": "node --disable-warning=ExperimentalWarning --test"
   },
   "dependencies": {
-    "nodemailer": "^10.6.1"
+    "nodemailer": "^10.6.1",
+    "yjs": "^13.6.33"
   }
 }

@@ -5,6 +5,8 @@ import { fileURLToPath } from 'node:url'
 import { createServer, openDb } from './app.js'
 import { startBackups } from './backup.js'
 import { cleanUploads } from './files.js'
+import { stopWaiting } from './live.js'
+import { publishTexts } from './notebooks.js'
 
 const env = process.env
 const stop = (message) => {
@@ -44,6 +46,7 @@ const publicDir = fileURLToPath(new URL('./public', import.meta.url))
 
 const db = openDb(dataDir)
 cleanUploads(dataDir)
+publishTexts(db)
 const stopBackups = startBackups(db, dataDir)
 const server = createServer({ tenant, clientId, authority, version, db, dataDir, publicUrl, adminIds, secretKey, publicDir })
 server.listen(port, () => console.log(`Nexora-Server ${version} auf Port ${port}`))
@@ -56,6 +59,7 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
       db.close()
       process.exit(0)
     })
+    stopWaiting()
     server.closeIdleConnections()
     setTimeout(() => process.exit(0), 8000).unref()
   })

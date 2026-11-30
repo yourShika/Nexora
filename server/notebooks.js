@@ -1,9 +1,14 @@
 // Team-Notizbücher: Rechte, Freigaben und Abgleich. Der Server prüft bei jedem Aufruf das Recht am Notizbuch;
 // Server-Admins haben ohne eigenes Recht keinen Zugriff auf Inhalte
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { audit, getSetting, setSetting, tx } from './db.js'
 import { HttpError } from './errors.js'
+import { poke, until } from './live.js'
+import { addUpdate, b64, bytes, checkSeed, cleanVersions, dropText, getText, keepVersion, listVersions, missing, oneVersion } from './texts.js'
 
+// Stand des Abgleichs. Ältere Apps kennen gemeinsame Texte nicht und würden sie überschreiben
+export const SYNC = 2
+const CANVAS = '<!-- nexora:canvas -->' // freie Seite (src/free.js): hat keinen gemeinsamen Text
 const LEVELS = { read: 1, edit: 2, manage: 3 }
 const LEVEL_NAMES = { read: 'Lesen', edit: 'Bearbeiten', manage: 'Verwalten' }
 const ID = /^[\w-]{1,64}$/
@@ -59,12 +64,27 @@ export function status(db, me, known = []) {
     const nb = row(db, id)
     missing[id] = !nb ? 'unknown_notebook' : nb.ended_at ? 'ended' : 'no_access'
   }
-  return { serverId: serverId(db), me: { id: me.id, name: me.name }, notebooks, missing }
+  return { sync: SYNC, serverId: serverId(db), me: { id: me.id, name: me.name }, notebooks, missing }
+}
+
+// Wartet, bis sich etwas geändert hat, was diese Person sehen darf. tag steht für die letzte Antwort
+export function watchStatus(db, who, { known, tag, wait }, { res, check }) {
+  let me = who
+  return until('status', {
+    wait, res,
+    check: async () => (me = await check()),
+    ready: (timeUp) => {
+      const st = status(db, me, known)
+      const now = createHash('sha256').update(JSON.stringify(st)).digest('hex').slice(0, 32)
+      return now !== tag || timeUp ? { ...st, tag: now } : undefined
+    },
+  })
 }
 
 function bump(db, id) {
   const { rev } = db.prepare('UPDATE notebooks SET rev = rev + 1 WHERE id = ? RETURNING rev').get(id)
   db.prepare('INSERT INTO revisions (notebook_id, rev, token) VALUES (?, ?, ?)').run(id, rev, randomBytes(8).toString('hex'))
+  poke('status')
   return rev
 }
 
@@ -93,11 +113,12 @@ export function createNotebook(db, me, { id, title }) {
     // damit ein alter Stand auf einem anderen PC nicht zufällig passt
     if (old && old.owner_id !== me.id) throw new HttpError(409, 'Dieses Notizbuch hat schon jemand anderes geteilt.', { code: 'exists' })
     if (old) {
-      for (const t of ['shares', 'nodes', 'activity', 'files', 'revisions']) db.prepare(`DELETE FROM ${t} WHERE notebook_id = ?`).run(id)
+      for (const t of ['shares', 'nodes', 'activity', 'files', 'revisions', 'texts', 'versions']) db.prepare(`DELETE FROM ${t} WHERE notebook_id = ?`).run(id)
       db.prepare('UPDATE notebooks SET title = ?, ended_at = NULL, created_at = ? WHERE id = ?').run(title, now(), id)
       bump(db, id)
     } else db.prepare('INSERT INTO notebooks (id, title, owner_id, created_at) VALUES (?, ?, ?, ?)').run(id, title, me.id, now())
     audit(db, me, 'notebook.create', title, 'Geteilt')
+    poke('status')
     return { id }
   })
 }
@@ -108,6 +129,7 @@ export function endNotebook(db, me, id) {
     if (nb.owner_id !== me.id) throw new HttpError(403, 'Nur der Inhaber kann das Teilen beenden.', { code: 'level' })
     db.prepare('UPDATE notebooks SET ended_at = ? WHERE id = ?').run(now(), id)
     audit(db, me, 'notebook.end', nb.title, 'Teilen beendet')
+    poke('status')
   })
 }
 
@@ -160,6 +182,7 @@ export function setShare(db, me, id, { kind, subject, level }) {
         audit(db, me, 'notebook.share', nb.title, `${name}${kind === 'group' ? ' (Gruppe)' : ''}: ${old ? `${LEVEL_NAMES[old.level]} → ` : ''}${LEVEL_NAMES[level]}`)
       }
     }
+    poke('status')
     // Wer sich selbst das Recht nimmt, sieht die Freigaben danach nicht mehr
     const mine = levelOf(db, me, nb)
     return mine === 'manage' ? details(db, { ...nb, level: mine }, me) : { id, level: mine, shares: null }
@@ -179,6 +202,7 @@ export function setOwner(db, me, id, userId, { asAdmin = false } = {}) {
     db.prepare("DELETE FROM shares WHERE notebook_id = ? AND kind = 'user' AND subject = ?").run(id, next.id)
     db.prepare("INSERT INTO shares (notebook_id, kind, subject, level) VALUES (?, 'user', ?, 'manage') ON CONFLICT DO UPDATE SET level = 'manage'").run(id, nb.owner_id)
     audit(db, me, 'notebook.owner', nb.title, `Inhaber: ${before} → ${next.name}`)
+    poke('status')
   })
 }
 
@@ -188,12 +212,14 @@ export const adminNotebooks = (db) => list(db).map((nb) => ({ id: nb.id, title: 
 // ---------- Abgleich: lesen ----------
 
 const json = (v) => (v == null ? null : JSON.parse(v))
-const outNode = (n) =>
+const outNode = (n, t) =>
   n.gone
     ? { id: n.id, rev: n.rev, gone: true }
     : {
         id: n.id, rev: n.rev, kind: n.kind, parent_id: n.parent_id, title: n.title, icon: n.icon, color: n.color, cover: n.cover, locked: n.locked, template: n.template,
         props: json(n.props), config: json(n.config), sort: n.sort, deleted_at: n.deleted_at, created_at: n.created_at, body: n.body, bodyRev: n.body_rev, by: n.byName ?? null,
+        // current: body entspricht diesem Stand des gemeinsamen Textes
+        ...(t && { text: { seed: t.seed, seq: t.seq, state: b64(t.state), current: t.body_seq === t.seq } }),
       }
 
 export function pull(db, me, id, since = '0') {
@@ -207,10 +233,13 @@ export function pull(db, me, id, since = '0') {
     // Abschneiden nur zwischen zwei Nummern, sonst ginge beim nächsten Mal etwas verloren
     let to = nb.rev
     for (const rows of [nodes, activity, files]) if (rows.length === PULL.rows) to = Math.min(to, rows.at(-1).rev)
-    let bytes = 0
+    const texts = new Map()
+    let size = 0
     for (const n of nodes) {
-      bytes += n.body.length + (n.props?.length ?? 0) + (n.config?.length ?? 0)
-      if (bytes > PULL.bytes && n !== nodes[0]) {
+      const t = !n.gone && getText(db, id, n.id)
+      if (t) texts.set(n.id, t)
+      size += n.body.length + (n.props?.length ?? 0) + (n.config?.length ?? 0) + (t ? t.state.length * 1.4 : 0)
+      if (size > PULL.bytes && n !== nodes[0]) {
         to = Math.min(to, n.rev - 1)
         break
       }
@@ -220,7 +249,7 @@ export function pull(db, me, id, since = '0') {
       cursor: cursorAt(db, id, to),
       more: to < nb.rev,
       level: nb.level,
-      nodes: upTo(nodes).map(outNode),
+      nodes: upTo(nodes).map((n) => outNode(n, texts.get(n.id))),
       // mine: eigene Einträge zeigt die App ohne Namen
       activity: upTo(activity).map((a) => (a.gone ? { id: a.id, gone: true } : { id: a.id, node_id: a.node_id, kind: a.kind, text: a.text, created_at: a.created_at, author: a.author, mine: a.author_id === me.id })),
       files: upTo(files).map(({ path, hash, size }) => ({ path, hash, size })),
@@ -263,6 +292,12 @@ function checkOp(op, id) {
   }
   if (op.body !== undefined && !text(MAX_BODY)(op.body)) throw bad('Der Text eines Eintrags ist zu groß (höchstens 8 MB)')
   if (op.base !== undefined && op.base !== null && !Number.isSafeInteger(op.base)) throw bad('Ungültiger Stand des Textes')
+  if (op.text !== undefined) {
+    if (!isObject(op.text) || op.body === undefined || op.body.startsWith(CANVAS) || !Number.isSafeInteger(op.text.seq)) throw bad('Ungültiger gemeinsamer Text')
+    checkSeed(op.text.seed)
+    bytes(op.text.update)
+    bytes(op.text.sv)
+  }
 }
 
 // Meldet { id, rev, bodyRev, conflict?, reset? }. conflict: jemand anderes hat den Text geändert, deiner wurde nicht übernommen.
@@ -285,7 +320,7 @@ function applyOp(db, me, nb, op, device) {
   const reset = {}
   const n = old ? { ...old } : {
     notebook_id: nb.id, id: op.id, kind: op.kind, parent_id: isRoot ? null : nb.id, title: '', icon: null, color: null, cover: null, locked: 0, template: 0,
-    props: null, config: null, sort: 0, deleted_at: null, created_at: text(40)(op.created_at) ? op.created_at : now(), body: '', body_rev: 0, body_base: null, body_device: null,
+    props: null, config: null, sort: 0, deleted_at: null, created_at: text(40)(op.created_at) ? op.created_at : now(), body: '', body_rev: 0, body_base: null, body_device: null, authors: '[]',
   }
 
   if (!isRoot) {
@@ -331,26 +366,57 @@ function applyOp(db, me, nb, op, device) {
   }
 
   let conflict = false
-  if (op.body !== undefined && op.body !== n.body) {
+  let shared = null
+  const known = old && getText(db, nb.id, op.id)
+  if (op.text && old) {
+    const [seed, update] = [op.text.seed, bytes(op.text.update)]
+    // Ein neuer gemeinsamer Text entsteht nur aus dem Stand, der hier gespeichert ist
+    if (known ? known.seed !== seed : (op.base ?? null) !== n.body_rev) conflict = true
+    else {
+      const [t, changed] = addUpdate(db, me, nb.id, op.id, seed, update)
+      // Nur wer alle Änderungen kannte, schickt auch das richtige Markdown dazu
+      const current = !known || op.text.seq === known.seq
+      shared = { seq: t.seq, current, ...(!current && { update: b64(missing(t.state, bytes(op.text.sv))) }) }
+      if (changed) poke(roomKey(nb.id, op.id))
+      if (current) {
+        if (op.body !== n.body) {
+          n.authors = keepVersion(db, nb.id, n, JSON.parse(t.writers))
+          Object.assign(n, { body: op.body, body_base: null, body_device: device, newBody: true })
+        }
+        db.prepare("UPDATE texts SET body_seq = seq, sent_seq = seq, writers = '[]' WHERE notebook_id = ? AND node_id = ?").run(nb.id, op.id)
+      }
+      // Nichts Neues: keine neue Nummer, sonst holen alle den Eintrag noch einmal
+      if (!changed && !n.newBody && !old.gone && !Object.keys(op.set ?? {}).length && known?.body_seq === known?.seq) return { id: n.id, rev: n.rev, bodyRev: n.body_rev, text: shared }
+    }
+  } else if (known && op.body !== undefined && op.body !== n.body && !((old.gone || op.body.startsWith(CANVAS)) && op.base === n.body_rev && known.body_seq === known.seq)) {
+    conflict = true // gemeinsamer Text: einfach ersetzen darf ihn nur, wer ihn zur freien Seite macht oder einen entfernten Eintrag zurückholt
+  } else if (op.body !== undefined && op.body !== n.body) {
     const base = op.base ?? null
     // Ging nur die Antwort verloren, kommt der Text vom selben PC noch einmal mit demselben alten Stand: kein Konflikt
     const retry = !!device && n.body_device === device && n.body_base === base
     if (n.body_rev && base !== n.body_rev && !retry) conflict = true
-    else Object.assign(n, { body: op.body, body_base: base, body_device: device, newBody: true })
+    else {
+      if (old) n.authors = keepVersion(db, nb.id, n, [me.name])
+      else n.authors = JSON.stringify([me.name])
+      Object.assign(n, { body: op.body, body_base: base, body_device: device, newBody: true })
+      if (known) (dropText(db, nb.id, op.id), poke(roomKey(nb.id, op.id)))
+    }
   }
   const rev = bump(db, nb.id)
-  db.prepare(`INSERT OR REPLACE INTO nodes (notebook_id, id, rev, gone, kind, parent_id, title, icon, color, cover, locked, template, props, config, sort, deleted_at, created_at, body, body_rev, body_base, body_device, updated_by)
-    VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .run(nb.id, n.id, rev, n.kind, n.parent_id, n.title, n.icon, n.color, n.cover, n.locked, n.template, n.props, n.config, n.sort, n.deleted_at, n.created_at, n.body, n.newBody || !old ? rev : n.body_rev, n.body_base, n.body_device, me.id)
+  db.prepare(`INSERT OR REPLACE INTO nodes (notebook_id, id, rev, gone, kind, parent_id, title, icon, color, cover, locked, template, props, config, sort, deleted_at, created_at, body, body_rev, body_base, body_device, updated_by, authors)
+    VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .run(nb.id, n.id, rev, n.kind, n.parent_id, n.title, n.icon, n.color, n.cover, n.locked, n.template, n.props, n.config, n.sort, n.deleted_at, n.created_at, n.body, n.newBody || !old ? rev : n.body_rev, n.body_base, n.body_device, me.id, n.authors)
   if (isRoot && 'title' in set) db.prepare('UPDATE notebooks SET title = ? WHERE id = ?').run(n.title, nb.id)
   const out = { id: n.id, rev, bodyRev: n.newBody || !old ? rev : n.body_rev }
   if (conflict) out.conflict = true
+  if (shared) out.text = shared
   if (Object.keys(reset).length) out.reset = reset
   return out
 }
 
 // Alles oder nichts je Aufruf. Verlaufseinträge: eigene darf jeder wieder entfernen, fremde nur mit "Verwalten" (kept nennt die übrigen)
-export function push(db, me, id, { device = null, ops = [], add = [], remove = [] }) {
+export function push(db, me, id, { sync, device = null, ops = [], add = [], remove = [] }) {
+  if (sync !== SYNC) throw new HttpError(426, 'Diese Nexora-Version ist zu alt für den Team-Server. Bitte aktualisiere Nexora auf diesem PC.', { code: 'update_required' })
   if (![ops, add, remove].every(Array.isArray) || ops.length + add.length + remove.length > MAX_OPS) throw bad(`Höchstens ${MAX_OPS} Änderungen je Aufruf`)
   if (device !== null && !text(64)(device)) throw bad('Ungültige Gerätekennung')
   for (const op of ops) checkOp(op, id)
@@ -433,4 +499,105 @@ export function holdPage(db, me, id, { node, device, release = false, check = fa
   if (!db.prepare('SELECT 1 FROM nodes WHERE notebook_id = ? AND id = ?').get(id, node)) return { holder: null }
   editing.set(key, { user: me.id, device, name: me.name, until: time + HOLD })
   return { holder: null }
+}
+
+// ---------- Gemeinsam schreiben ----------
+
+const CARET = 45_000
+const PUBLISH = 4_000
+const roomKey = (id, node) => `text:${id}/${node}`
+const rooms = new Map() // roomKey → { version, carets: Map("Person/Sitzung" → { user, name, caret, until }) }; nur im Speicher
+const publishing = new Map() // roomKey → Timer
+
+function carets(key, time = Date.now()) {
+  const room = rooms.get(key)
+  if (!room) return { version: 0, list: [] }
+  for (const [k, c] of room.carets) if (c.until < time) (room.carets.delete(k), room.version++)
+  return { version: room.version, list: [...room.carets].map(([k, c]) => ({ key: k, user: c.user, name: c.name, caret: c.caret })) }
+}
+
+function setCaret(key, me, session, caret) {
+  if (caret !== null && (!isObject(caret) || JSON.stringify(caret).length > 2000)) throw bad('Ungültige Schreibmarke')
+  const mine = `${me.id}/${session}`
+  const room = rooms.get(key) ?? { version: 1, carets: new Map() }
+  if (caret === null && !room.carets.has(mine)) return
+  // Name und Person kommen aus der Anmeldung, nie aus der Anfrage
+  caret === null ? room.carets.delete(mine) : room.carets.set(mine, { user: me.id, name: me.name, caret, until: Date.now() + CARET })
+  room.version++
+  rooms.set(key, room)
+  poke(key)
+}
+
+// Wer die Seite nicht offen hat, erfährt gebündelt davon: nach einer kurzen Pause bekommt der Eintrag eine neue Nummer
+function publishSoon(db, id, node) {
+  const key = roomKey(id, node)
+  if (publishing.has(key)) return
+  const timer = setTimeout(() => (publishing.delete(key), publishTexts(db, id, node)), PUBLISH)
+  timer.unref()
+  publishing.set(key, timer)
+}
+// Ohne id alle: beim Start, falls der Server dazwischen beendet wurde
+export function publishTexts(db, id = null, node = null) {
+  if (!db.isOpen) return
+  tx(db, () => {
+    for (const t of db.prepare('SELECT t.notebook_id, t.node_id FROM texts t JOIN nodes n ON n.notebook_id = t.notebook_id AND n.id = t.node_id WHERE t.sent_seq < t.seq AND (?1 IS NULL OR (t.notebook_id = ?1 AND t.node_id = ?2))').all(id, node)) {
+      db.prepare('UPDATE nodes SET rev = ? WHERE notebook_id = ? AND id = ?').run(bump(db, t.notebook_id), t.notebook_id, t.node_id)
+      db.prepare('UPDATE texts SET sent_seq = seq WHERE notebook_id = ? AND node_id = ?').run(t.notebook_id, t.node_id)
+    }
+    cleanVersions(db)
+  })
+}
+
+// Sendet (update, caret) und holt, was fehlt. Mit wait bleibt die Anfrage offen, bis sich etwas ändert.
+// Lesende bekommen den Text und die Schreibmarken der anderen, tauchen selbst aber nie auf
+export function live(db, who, id, body, { res, check }) {
+  const { node, session, seed, base = null, seq = 0, update = '', sv = '', caret, version = 0, wait = 0 } = body
+  if (body.sync !== SYNC) throw new HttpError(426, 'Diese Nexora-Version ist zu alt für den Team-Server. Bitte aktualisiere Nexora auf diesem PC.', { code: 'update_required' })
+  if (!text(64)(node) || !text(64)(session) || !session || !Number.isSafeInteger(seq) || !Number.isSafeInteger(version)) throw bad('Ungültige Seite')
+  checkSeed(seed)
+  const [change, have] = [bytes(update), bytes(sv)]
+  const key = roomKey(id, node)
+  const replaced = () => new HttpError(409, 'Dieser Text wurde durch einen anderen ersetzt.', { code: 'text_replaced' })
+  const page = () => {
+    const n = db.prepare('SELECT * FROM nodes WHERE notebook_id = ? AND id = ?').get(id, node)
+    if (!n || n.gone) throw new HttpError(404, 'Diese Seite gibt es nicht mehr.', { code: 'page_gone' })
+    return n
+  }
+  let me = who
+  tx(db, () => {
+    need(db, me, id, change.length || caret ? 'edit' : 'read')
+    const n = page()
+    const t = getText(db, id, node)
+    if (t ? t.seed !== seed : base !== n.body_rev || n.body.startsWith(CANVAS)) throw replaced()
+    if (change.length && addUpdate(db, me, id, node, seed, change)[1]) {
+      poke(key)
+      publishSoon(db, id, node)
+    }
+  })
+  if (caret !== undefined) setCaret(key, me, session, caret)
+  return until(key, {
+    wait, res,
+    check: async () => (me = await check()),
+    ready: (timeUp) => {
+      const nb = need(db, me, id)
+      page()
+      const t = getText(db, id, node)
+      if (t ? t.seed !== seed : seq > 0) throw replaced()
+      const c = carets(key)
+      if (!timeUp && (t?.seq ?? 0) <= seq && c.version === version) return undefined
+      return {
+        level: nb.level, seq: t?.seq ?? 0, version: c.version, carets: c.list.filter((x) => x.key !== `${me.id}/${session}`).map(({ key: k, ...x }) => ({ id: createHash('sha256').update(k).digest('hex').slice(0, 12), ...x })),
+        ...(t && t.seq > seq && { update: b64(missing(t.state, have)) }),
+      }
+    },
+  })
+}
+
+// Frühere Fassungen einer Seite, für alle mit Zugriff
+export const versions = (db, me, id, node) => (need(db, me, id), { versions: listVersions(db, id, node ?? '') })
+export function version(db, me, id, number) {
+  need(db, me, id)
+  const v = oneVersion(db, id, number)
+  if (!v) throw new HttpError(404, 'Diese Fassung gibt es nicht mehr.')
+  return v
 }

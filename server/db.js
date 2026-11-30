@@ -49,6 +49,19 @@ const MIGRATIONS = [
      notebook_id TEXT NOT NULL, path TEXT NOT NULL, rev INTEGER NOT NULL, hash TEXT NOT NULL, size INTEGER NOT NULL,
      PRIMARY KEY (notebook_id, path));
    CREATE INDEX files_rev ON files(notebook_id, rev)`,
+  // Gemeinsame Texte (Yjs, siehe texts.js). seq zählt die Änderungen; body_seq: bis dahin entspricht nodes.body dem Text;
+  // sent_seq: bis dahin wissen auch Apps Bescheid, die die Seite nicht offen haben
+  `CREATE TABLE texts (
+     notebook_id TEXT NOT NULL, node_id TEXT NOT NULL, seed TEXT NOT NULL, seq INTEGER NOT NULL, body_seq INTEGER NOT NULL, sent_seq INTEGER NOT NULL,
+     state BLOB NOT NULL, writers TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (notebook_id, node_id)
+   );
+   CREATE TABLE versions (
+     id INTEGER PRIMARY KEY AUTOINCREMENT, notebook_id TEXT NOT NULL, node_id TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL,
+     authors TEXT NOT NULL DEFAULT '[]', created_at TEXT NOT NULL
+   );
+   CREATE INDEX versions_node ON versions (notebook_id, node_id, id);
+   CREATE INDEX versions_time ON versions (created_at);
+   ALTER TABLE nodes ADD COLUMN authors TEXT NOT NULL DEFAULT '[]';`,
 ]
 
 // Ortszeit für Dateinamen: JJJJMMTT-HHMMSS
