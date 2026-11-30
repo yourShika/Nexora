@@ -214,7 +214,7 @@ export function createServer(cfg) {
         const me = route.guard && (await route.guard(req))
         const body = !route.raw && ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req, route.max ?? MAX_BODY) : {}
         const result = await route.run({ me, id: route.match.exec(path)[1], body, query: url.searchParams, req, res, check: () => route.guard(req) })
-        return res.headersSent ? undefined : send(res, 200, result ?? { ok: true })
+        return res.headersSent || res.destroyed ? undefined : send(res, 200, result ?? { ok: true })
       }
       if (here.length) return send(res, 405, { error: 'Das geht hier nicht' }, { allow: here.map((r) => r.method).join(', ') })
       if (!path.startsWith('/api/') && web(req, res, path)) return

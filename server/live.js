@@ -40,9 +40,10 @@ export async function until(key, { wait, res, check, ready }) {
   const end = Date.now() + Math.min(Math.max(Number(wait) || 0, 0), WAIT)
   for (;;) {
     const left = end - Date.now()
-    const result = ready(left <= 0 || !!res?.destroyed)
+    const result = ready(left <= 0)
     if (result !== undefined) return result
     await waitFor(key, left, res)
+    if (res?.destroyed) return {} // niemand wartet mehr auf die Antwort
     await check()
   }
 }
