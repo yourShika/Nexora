@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { canShare, fromB64, toB64 } from './teamtext.js'
-import { texts } from './testing.js'
+import { canShare, createTexts, fromB64, toB64 } from './teamtext.js'
+import { codec, texts } from './testing.js'
 
 const MD = '# Titel\n\nErster **Absatz** mit [Link](https://example.test).\n\n- eins\n- zwei\n\n- [ ] Aufgabe\n- [x] fertig\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```powershell\nGet-Service\nGet-Process\n```\n\nLetzter Absatz.'
 // Zwei PCs ändern denselben Stand unabhängig, danach wird in beiden Reihenfolgen zusammengeführt
@@ -61,4 +61,32 @@ test('Leere Seite, Leeren und Wiederfüllen', async () => {
 test('Gemeinsamer Text nur bei normalen, nicht riesigen Seiten und Listenpunkten', () => {
   assert.ok(canShare('page', '') && canShare('row', 'x'))
   assert.ok(!canShare('section', 'x') && !canShare('page', '<!-- nexora:canvas -->\n') && !canShare('page', 'x'.repeat(400_001)))
+})
+
+test('Bilder gehen nie verloren: allein, mit Bildunterschrift, mitten im Text, in Listen, auch beim Zusammenführen', async () => {
+  const solid = (s) => s.replace(/\s+/g, '')
+  for (const md of ['![](bilder/a.png)', 'davor\n\n![](bilder/a.png)\n*Bildunterschrift*\n\ndanach', 'mitten ![](bilder/a.png) im Text', '![](bilder/a.png)![](bilder/b.png)']) {
+    const { state } = await texts.seed(md)
+    assert.equal(solid(texts.body(state)), solid(md))
+    // Anschließend geändert: das Bild bleibt, der Rest auch
+    const next = texts.body(texts.edit(state, `${texts.body(state)}\n\nNeu`))
+    assert.equal(solid(next), solid(`${md}Neu`))
+  }
+  const out = await both('eins\n\nzwei', 'eins\n\n![](bilder/a.png)\n\nzwei', 'eins\n\nzwei\n\n![](bilder/b.png)')
+  assert.ok(out.includes('bilder/a.png') && out.includes('bilder/b.png'), out)
+})
+
+test('Fetter und kursiver Code bleibt, Leerzeichen im Codeblock auch', async () => {
+  for (const md of ['Ein **`Befehl`** und *`noch einer`*.', '```yaml\na:\n    b:  1\n\n\n  c: 2\n```']) {
+    const { state } = await texts.seed(md)
+    assert.equal(texts.body(state), md)
+  }
+})
+
+test('Was der Editor nicht versteht, wird abgelehnt statt verändert', async () => {
+  const { schema } = codec
+  const strange = (json) => createTexts({ schema, parse: () => json, serialize: (j) => JSON.stringify(j) })
+  // Listenpunkt ohne Absatz, unbekannter Baustein
+  await assert.rejects(strange({ type: 'doc', content: [{ type: 'bulletList', content: [{ type: 'listItem' }] }] }).seed('x'))
+  await assert.rejects(strange({ type: 'doc', content: [{ type: 'gibtEsNicht' }] }).seed('x'))
 })

@@ -7,7 +7,7 @@
 // Ohne Tauri und React, damit die Tests es mit dem echten Server prüfen können
 import * as Y from 'yjs'
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap'
-import { Fragment, Node } from '@tiptap/pm/model'
+import { Fragment, Mark, Node } from '@tiptap/pm/model'
 import { diffLines } from './diff.js'
 import { isFree, searchText } from './free.js'
 
@@ -25,6 +25,30 @@ export function toB64(bytes) {
   return btoa(out)
 }
 export const fromB64 = (text) => Uint8Array.from(atob(text ?? ''), (c) => c.charCodeAt(0))
+
+// Yjs wirft beim Öffnen alles weg, was nicht zu den Regeln des Editors passt. Der Markdown-Leser erzeugt aber auch das:
+// ein Bild steht bei ihm im Absatz, obwohl es ein eigener Block ist. Solche Blöcke vorher herauslösen.
+// Gibt die Stücke zurück, aus denen node dann besteht
+function lift(node) {
+  // Dieselbe Auszeichnung doppelt (kursiv in kursiv) lassen die Regeln auch nicht zu
+  if (node.isText || node.isLeaf) return [node.mark(node.marks.reduce((set, m) => m.addToSet(set), Mark.none))]
+  const content = kids(node).flatMap(lift)
+  if (!node.isTextblock || content.every((c) => c.isInline)) return [node.copy(Fragment.from(content))]
+  const out = []
+  let run = []
+  const flush = () => {
+    // Der Zeilenumbruch zwischen Bild und Bildunterschrift gehört nicht mehr zum Text
+    if (run[0]?.isText) run[0] = run[0].text.trimStart() ? run[0].type.schema.text(run[0].text.trimStart(), run[0].marks) : null
+    const last = run.length - 1
+    if (run[last]?.isText) run[last] = run[last].text.trimEnd() ? run[last].type.schema.text(run[last].text.trimEnd(), run[last].marks) : null
+    run = run.filter(Boolean)
+    if (run.length) out.push(node.copy(Fragment.from(run)))
+    run = []
+  }
+  for (const c of content) c.isInline ? run.push(c) : (flush(), out.push(c))
+  flush()
+  return out
+}
 
 const kids = (node) => Array.from({ length: node.childCount }, (_, i) => node.child(i))
 // Ist b die geänderte Fassung von a (und nicht etwas Neues an seiner Stelle)?
@@ -81,13 +105,22 @@ export function createTexts({ schema, parse, serialize }) {
     return doc
   }
   const root = (doc) => yXmlFragmentToProseMirrorRootNode(doc.getXmlFragment(FIELD), schema)
-  const write = (doc, md, origin) =>
+  // Wirft, wenn sich das Markdown nicht nach den Regeln des Editors darstellen lässt
+  const toNode = (md) => {
+    const [node] = lift(Node.fromJSON(schema, parse(md)))
+    if (node.childCount) node.check() // ganz leer ist erlaubt
+    return node
+  }
+  const write = (doc, md, origin) => {
+    const target = toNode(md)
     doc.transact(() => {
-      const target = Node.fromJSON(schema, parse(md))
       const put = (node) => updateYFragment(doc, doc.getXmlFragment(FIELD), node, { mapping: new Map(), isOMark: new Map() })
       if (doc.getXmlFragment(FIELD).length) for (const stage of stages(root(doc), target)) put(stage)
       put(target)
     }, origin)
+    // Lieber kein gemeinsamer Text als einer, in dem etwas fehlt
+    if (read(doc) !== serialize(target.toJSON())) throw new Error('Dieser Text lässt sich nicht verlustfrei gemeinsam bearbeiten')
+  }
   const read = (doc) => serialize(root(doc).toJSON())
   const state = (doc) => Y.encodeStateAsUpdate(doc)
 
@@ -97,6 +130,11 @@ export function createTexts({ schema, parse, serialize }) {
       const doc = new Y.Doc()
       doc.clientID = START
       write(doc, md)
+      // Beim Herauslösen (lift) dürfen nur Leerzeilen und Leerzeichen dazukommen; write() hat den Rest Zeichen für Zeichen geprüft
+      const solid = (text) => text.replace(/\s+/g, '')
+      if (solid(read(doc)) !== solid(serialize(parse(md)))) throw new Error('Dieser Text sähe gemeinsam bearbeitet anders aus')
+      // Das Markdown muss wieder genau diesen Text ergeben, sonst ändert jede Änderung von außen auch anderes mit
+      if (read(doc) !== serialize(toNode(read(doc)).toJSON())) throw new Error('Dieser Text wäre beim nächsten Öffnen anders')
       const bytes = state(doc)
       const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
       return { seed: [...hash].slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join(''), state: bytes }

@@ -1,12 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLineDown, BookOpenText, Copy, ImageSquare, PencilSimple } from '@phosphor-icons/react'
 import { EditorContent, ReactNodeViewRenderer, useEditor } from '@tiptap/react'
-import { Extension, generateHTML, generateJSON, resolveExtensions } from '@tiptap/core'
+import { Extension, generateHTML, generateJSON, getSchema, resolveExtensions } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { invoke } from '@tauri-apps/api/core'
 import { MarkdownManager } from '@tiptap/markdown'
-import StarterKit from '@tiptap/starter-kit'
 import { Markdown } from '@tiptap/markdown'
 import { Placeholder } from '@tiptap/extensions'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
@@ -19,6 +18,7 @@ import dockerfile from 'highlight.js/lib/languages/dockerfile'
 import nginx from 'highlight.js/lib/languages/nginx'
 import Image from '@tiptap/extension-image'
 import { BackgroundColor, Color, FontFamily, FontSize, TextStyle } from '@tiptap/extension-text-style'
+import { Grundlage } from './grundlage.js'
 import { SlashCommand } from './SlashMenu.jsx'
 import { CodeBlockView } from './CodeBlock.jsx'
 import BlockHandle from './BlockHandle.jsx'
@@ -173,7 +173,7 @@ const Stil = TextStyle.extend({
 })
 
 const extensions = [
-  StarterKit.configure({ codeBlock: false, link: { openOnClick: false, autolink: true } }),
+  Grundlage.configure({ codeBlock: false, link: { openOnClick: false, autolink: true } }),
   Stil,
   Color,
   BackgroundColor,
@@ -213,6 +213,12 @@ export function htmlToMarkdown(html) {
 export function markdownToJson(md) {
   manager ??= new MarkdownManager({ extensions: resolveExtensions(extensions) })
   return manager.parse(md)
+}
+// Für gemeinsame Texte (teamtext.js). Neue oder geänderte Bausteine: SYNC erhöhen, siehe dort
+export const textCodec = {
+  schema: getSchema(extensions),
+  parse: markdownToJson,
+  serialize: (json) => (markdownToJson(''), manager.serialize(json)),
 }
 export const jsonToHtml = (nodes) => generateHTML({ type: 'doc', content: nodes }, extensions)
 
