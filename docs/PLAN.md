@@ -154,6 +154,16 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
   - Filter: `forMe` in `App.jsx` für Heute, Erinnerungen und Outlook. Erinnerungen und Outlook warten, bis die Team-Notizbücher geladen sind.
   - Tests: `assigned.test.js`, `server/assign.test.js` und ein Ablauf mit drei PCs in `teamsync.test.js`.
   - Grenzen: Umbenennen und Entfernen unter Einstellungen → Personen gilt auch in bearbeitbaren Team-Listen, also für alle (steht jetzt dort). Wer sich noch nie am Server angemeldet hat, steht nicht in der Auswahl. Neue Entra-Gruppen zählen erst nach der nächsten Anmeldung am Server.
+- **0.60.0 (Stufe 5, Schritt 7):** Runbooks im Team, Nachfrage vor fremd geändertem Code.
+  - Regeln: `codecheck.js` (`question`). Genau geprüfter Code fragt nie. Sonst wird gefragt, wenn der Server nicht antwortet oder jemand anderes geschrieben hat, seit dieser PC den Stand kannte. Fremder Code, der da schon auf der Seite stand und nie geprüft wurde (`pool`), fragt auch dann.
+  - Stand statt Uhrzeit: `seen` ist der Stand, den dieser PC **wirklich hatte** (`seed`/`seq` des gemeinsamen Textes oder `rev`). Er wird nur übernommen, wenn die Codeblöcke beim Klick denen in der Datenbank entsprechen. Text und Stand kommen aus einer einzigen Abfrage. Mit einer Uhrzeit gälte eine fremde Änderung als gesehen, die hier noch gar nicht angekommen ist.
+  - Speichern: lokale Tabelle `code_ok` (Migration 014, verschwindet mit der Seite), immer mit Platzhaltern statt Werten. Die Snippet-Auswahl liest nicht alle Blöcke und ändert darum nur `ok`.
+  - Server: Tabelle `editors` (Migration 6) mit dem letzten Beitrag je Konto, `GET /api/notebooks/:id/writers?node=` ab „Lesen“ ohne die eigene Person. Gezählt wird jeder angenommene Beitrag zum Text. Beim Umzug in ein anderes Team-Notizbuch und beim erneuten Teilen bleiben die Namen. Vor 0.60.0 gab es nur Namen: Daraus wird nur ein Konto, wenn der Name eindeutig ist.
+  - Gegen Umgehen: Das mitgeschickte Markdown kann der Server nicht gegen den Text prüfen. Die App vergleicht beides (`texts.matches`, auch die Codeblöcke, wie die Snippet-Auswahl sie liest). Passt es nicht, gilt die Seite als unsicher. Nach einer zurückgespielten Server-Sicherung gilt das ganze Notizbuch als unsicher. Das Markdown selbst bleibt beim Abgleich unverändert, denn neu erzeugt könnte etwas verloren gehen, zum Beispiel ein Verweis auf einen Anhang.
+  - Ausführen: `CodeBlock.jsx` hält Code und Sprache beim Klick fest. Geprüft, gefüllt und ausgeführt wird genau das, auch in privaten Notizen. Schlägt die Prüfung fehl, läuft nichts. Hat man die Seite inzwischen verlassen, auch nicht.
+  - Anzeige: `CodeReview.jsx` (Zeilenvergleich gemeinsam mit dem Verlauf), Fokus auf „Abbrechen“, unsichtbare und umkehrende Zeichen sichtbar (`visible`).
+  - Tests: `codecheck.test.js`, `server/editors.test.js` und Angriffsfälle mit mehreren PCs in `teamsync.test.js`. Zur Gegenprobe abgeschaltet, schlugen die passenden Tests fehl. An einer Kopie echter Daten mit dem echten Editor: 2.836 gemeinsam bearbeitbare Seiten ohne Fehlalarm, ein zusätzlicher Codeblock fällt auf jeder auf.
+  - Grenzen: Namen gibt es je Seite, nicht je Codeblock. Auf freien Seiten mit Code in mehreren Kästen erkennt Nexora den Stand nicht und fragt nach jeder Codeänderung, sobald dort jemand anderes geschrieben hat. Kopieren, auch mit Strg+C, fragt nicht. Was man selbst kopiert oder in private Notizbücher verschiebt, gilt als eigener Code. Beendet der Inhaber das Teilen, ist sein Notizbuch wieder privat und fragt nicht mehr.
 - Offen in Stufe 4: OneNote zurückschreiben (nach Test des Lesens durch den Nutzer); Outlook-Termine in der Zeitleiste; bei Umstieg auf das neue Outlook auf Graph wechseln
 
 ## Stufe 5 – Team (Plan, abgestimmt am 2026-10-29, erweitert am 2026-11-30)
@@ -170,6 +180,9 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 - **Meldung (2026-11-30):** nur bei neuer Zuweisung durch andere, mehrere zusammengefasst
 - **Eingang (2026-11-30):** „Dir zugewiesen“ bleibt, bis es gesehen ist, auf allen PCs
 - **Fremder Code:** wurde ein Codeblock seit deinem letzten Lauf von jemand anderem geändert, zeigt Nexora vor dem Ausführen wer und den Unterschied und fragt nach
+- **Wann fragen (2026-11-30):** wenn der Code anders ist und seitdem jemand anderes an der Seite geschrieben hat; außerdem einmal beim ersten Lauf, wenn andere geschrieben haben
+- **Wo fragen (2026-11-30):** Ausführen, Als Admin und Snippet-Auswahl; Kopieren nicht
+- **Geprüft (2026-11-30):** gilt nur auf diesem PC, gespeichert ohne Platzhalter-Werte
 - **Server-Code:** Ordner `server/` im Nexora-Repo auf GitHub (keine Firmendaten, alles über `.env`). Seit 2026-11-30: GitHub Actions baut das Image, Arcane lädt es fertig (vorher baute Arcane selbst)
 - **Weboberfläche (2026-11-30):** verwalten und freigeben, keine Notizen im Browser; geschrieben wird in der Desktop-App
 - **Konten (2026-11-30):** nur Entra (auch Entra-Gäste), keine lokalen Passwörter
@@ -199,7 +212,7 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 4. ✓ (0.58.0) **Gemeinsam schreiben** (Online 004): normale Seiten gleichzeitig (Yjs, Cursor mit Namen und Farben), offline zusammenführen, Versionsverlauf mit Namen; freie Seiten „wird bearbeitet von X“
 5. ✓ (0.57.0, mit Schritt 3) **Bilder und Anhänge** in Team-Notizbüchern über den Server, lokal zwischengespeichert
 6. ✓ (0.59.0) **Zuweisen:** Kollegen aus Entra im Personenfeld, zugewiesene Punkte in Heute und Eingang des Kollegen, Windows-Meldung, Verlauf mit Namen
-7. **Runbooks im Team:** Nachfrage mit Unterschied bei fremd geändertem Code
+7. ✓ (0.60.0) **Runbooks im Team:** Nachfrage mit Unterschied bei fremd geändertem Code
 8. Später: freie Seiten und Zeichnungen gleichzeitig; weitere Abteilungen
 
 ### Weboberfläche (Entwurf vom 2026-11-30)

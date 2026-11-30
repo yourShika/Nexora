@@ -2,6 +2,19 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.60.0',
+    date: '2026-11-30',
+    title: 'Runbooks im Team',
+    items: [
+      '**Erst prüfen, dann ausführen:** Ist Code in einem Team-Notizbuch anders als zuletzt und hat seitdem jemand anderes an der Seite geschrieben, fragt Nexora vor „Ausführen“ und „Als Admin“ nach. Du siehst, wer geschrieben hat und welche Zeilen anders sind.',
+      '**Auch beim ersten Mal:** Haben andere an der Seite geschrieben, zeigt Nexora Code, den du auf diesem PC noch nicht geprüft hast, zuerst ganz.',
+      '**Snippet-Auswahl:** Vor dem Einfügen kommt dieselbe Nachfrage, denn in einem Terminal kann eingefügter Code sofort starten. „Kopieren“ fragt nicht nach.',
+      '**Sicherer:** Es läuft immer genau der Code, der beim Klick da stand, auch wenn ihn währenddessen jemand ändert. Das gilt auch für private Notizen. Unsichtbare Zeichen, die Code anders aussehen lassen, zeigt die Nachfrage zum Beispiel als [U+202E].',
+      '**Gut zu wissen:** Nexora weiß, wer an der Seite geschrieben hat, aber nicht, wer welchen Codeblock geändert hat. Darum kann auch nach einer eigenen Änderung eine Nachfrage kommen, wenn jemand anderes nur Text geändert hat. Was du geprüft hast, gilt nur auf diesem PC. Ohne Verbindung fragt Nexora bei jedem geänderten oder neuen Code.',
+      '**Wichtig:** Zuerst den Team-Server auf 0.60.0 aktualisieren. Bis dahin fragt Nexora in Team-Notizbüchern bei jedem geänderten oder neuen Code, auch bei deinem eigenen.',
+    ],
+  },
+  {
     version: '0.59.0',
     date: '2026-11-30',
     title: 'Kollegen zuweisen',

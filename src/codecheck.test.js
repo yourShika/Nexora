@@ -32,6 +32,14 @@ test('Geändert: nur wenn seitdem jemand anderes geschrieben hat', () => {
   assert.equal(question(changed, { ...saved, seen: null }, []), null)
 })
 
+test('Verglichen wird mit der neuesten von etwa gleich ähnlichen Fassungen, sonst mit der ähnlichsten', () => {
+  const ask = (code, ...ok) => question(ps(code), { ok: ok.map(ps), seen }, [mia(6, 's')]).before?.code
+  assert.equal(ask('Write-Output drei; Write-Output Ende', 'Write-Output zwei von Mia; Write-Output Ende', 'Write-Output eins; Write-Output Ende'), 'Write-Output zwei von Mia; Write-Output Ende')
+  assert.equal(ask('Start-Service X -Force', 'Stop-Service X', 'Start-Service X'), 'Start-Service X')
+  assert.equal(ask('Get-Date', 'Remove-Item x'), undefined)
+  assert.equal(ask('Write-Output "Test {{Text}}"', 'Write-Output "A"; Write-Output "Ende"'), undefined) // nur der Befehl ist gleich: neuer Code
+})
+
 test('Was sich nicht vergleichen lässt, gilt als neu', () => {
   assert.ok(isNewer(mia(1, 'anderer-text'), seen))
   assert.ok(isNewer(mia(1), null))

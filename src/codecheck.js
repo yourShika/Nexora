@@ -54,7 +54,8 @@ export function question(block, saved, others) {
   const data = { ...EMPTY, ...saved }
   if (data.ok.some((b) => same(b, block))) return null
   const known = nearest(block, data.ok)
-  const before = known.score >= 0.3 ? known.block : null
+  // Zum Vergleichen: von etwa gleich ähnlichen der neueste (ok beginnt mit ihm)
+  const before = data.ok.find((b) => likeness(block.code, b.code) >= Math.max(0.5, known.score - 0.2)) ?? null
   const ask = (list, from = before) => ({ since: !!from && !!data.seen, names: [...new Set(list.map((w) => w.name).filter(Boolean))], unknown: !others || data.unsure || list.some((w) => !w.name), before: from })
   if (!others) return ask([])
   if (!others.length && !data.unsure) return null
