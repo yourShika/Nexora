@@ -7,6 +7,7 @@ import {
 import { keyStore, verifyToken } from './auth.js'
 import { listBackups, runBackup } from './backup.js'
 import { audit, getSetting, tx } from './db.js'
+import { allDevices, checkDevice, deviceOf, endDevice, listDevices, touchDevice } from './devices.js'
 import { appDownload } from './download.js'
 import { HttpError } from './errors.js'
 import { receive, sendFile } from './files.js'
@@ -15,6 +16,7 @@ import {
   adminNotebooks, checkPath, createNotebook, endNotebook, fileInfo, getShares, holdPage, live, members, people, pull, push, putFile, seen, setOwner, setShare, status,
   version, versions, watchStatus, writers,
 } from './notebooks.js'
+import { overview } from './overview.js'
 import { EMAIL, publicSmtp, read, save, smtpForSending } from './settings.js'
 import { staticFiles } from './static.js'
 
@@ -72,7 +74,14 @@ export function createServer(cfg) {
       throw new HttpError(401, `Nicht angemeldet: ${e.message}`, { code: 'signed_out' })
     }
   }
-  const user = async (req) => enter(db, await identity(req), cfg.adminIds)
+  async function user(req) {
+    const who = await identity(req)
+    const device = deviceOf(req.headers)
+    checkDevice(db, who.id, device)
+    const me = enter(db, who, cfg.adminIds)
+    touchDevice(db, me.id, device)
+    return me
+  }
   async function admin(req) {
     const u = await user(req)
     if (u.role !== 'admin') throw new HttpError(403, 'Das dürfen nur Administratoren.', { code: 'not_admin' })
@@ -156,6 +165,8 @@ export function createServer(cfg) {
     ['GET', '/api/me', user, ({ me }) => me],
     ['POST', '/api/invitations/preview', null, ({ body }) => previewInvitation(db, body.token)],
     ['POST', '/api/invitations/accept', identity, ({ me, body }) => acceptInvitation(db, me, body.token)],
+    ['GET', '/api/devices', user, ({ me, req }) => ({ devices: listDevices(db, me.id, deviceOf(req.headers)?.id) })],
+    ['DELETE', `/api/devices/${ID}`, user, ({ me, id }) => endDevice(db, me, me.id, id)],
     ['GET', '/api/people', user, ({ me }) => people(db, me)],
     ['GET', '/api/notebooks', user, ({ me }) => status(db, me)],
     ['POST', '/api/notebooks/status', user, ({ me, body, ...open }) => watchStatus(db, me, body, open)],
@@ -177,7 +188,9 @@ export function createServer(cfg) {
     ['GET', `/api/notebooks/${ID}/files`, user, download, { raw: true }],
     ['GET', '/api/admin/notebooks', admin, () => ({ notebooks: adminNotebooks(db) })],
     ['PUT', `/api/admin/notebooks/${ID}/owner`, admin, ({ me, id, body }) => setOwner(db, me, id, body.user, { asAdmin: true })],
-    ['GET', '/api/admin/users', admin, () => ({ users: listUsers(db), invitations: listInvitations(db) })],
+    ['GET', '/api/admin/users', admin, () => ({ users: listUsers(db), invitations: listInvitations(db), devices: allDevices(db) })],
+    ['DELETE', `/api/admin/users/${ID}/devices/${ID}`, admin, ({ me, id, id2 }) => endDevice(db, me, id, id2)],
+    ['GET', '/api/admin/overview', admin, () => overview(db, cfg)],
     ['PATCH', `/api/admin/users/${ID}`, admin, ({ me, id, body }) => changeUser(db, me, id, body)],
     ['POST', '/api/admin/invitations', admin, ({ me, body }) => (needUrl(), deliver(me, createInvitation(db, me, body)))],
     ['POST', `/api/admin/invitations/${ID}/resend`, admin, ({ me, id }) => (needUrl(), deliver(me, renewInvitation(db, me, id)))],
@@ -221,7 +234,8 @@ export function createServer(cfg) {
       if (route) {
         const me = route.guard && (await route.guard(req))
         const body = !route.raw && ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readJson(req, route.max ?? MAX_BODY) : {}
-        const result = await route.run({ me, id: route.match.exec(path)[1], body, query: url.searchParams, req, res, check: () => route.guard(req) })
+        const [, id, id2] = route.match.exec(path)
+        const result = await route.run({ me, id, id2, body, query: url.searchParams, req, res, check: () => route.guard(req) })
         return res.headersSent || res.destroyed ? undefined : send(res, 200, result ?? { ok: true })
       }
       if (here.length) return send(res, 405, { error: 'Das geht hier nicht' }, { allow: here.map((r) => r.method).join(', ') })

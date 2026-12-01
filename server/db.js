@@ -87,6 +87,11 @@ const MIGRATIONS = [
        x.name, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), COALESCE(t.seed, ''), COALESCE(t.seq, n.body_rev)
      FROM names x JOIN nodes n ON n.notebook_id = x.notebook_id AND n.id = x.node_id
      LEFT JOIN texts t ON t.notebook_id = x.notebook_id AND t.node_id = x.node_id;`,
+  // Angemeldete Desktop-Apps (siehe devices.js), bewusst ohne IP-Adresse
+  `CREATE TABLE devices (
+     user_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL,
+     first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, ended_at TEXT, PRIMARY KEY (user_id, id)
+   );`,
 ]
 
 // Ortszeit für Dateinamen: JJJJMMTT-HHMMSS

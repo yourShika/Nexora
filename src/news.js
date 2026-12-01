@@ -2,6 +2,18 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.63.0',
+    date: '2026-12-01',
+    title: 'Geräte und Übersicht',
+    items: [
+      '**Meine Geräte:** Unter Einstellungen, Team-Server siehst du, auf welchen PCs du mit Nexora ab 0.63.0 angemeldet bist, und kannst andere PCs abmelden. Kopien und noch nicht übertragene Änderungen bleiben dort und werden nach der nächsten Anmeldung abgeglichen.',
+      '**Klarer Hinweis:** Wurde ein PC abgemeldet, steht das am Team-Notizbuch und in den Einstellungen, auch nach einem Neustart.',
+      '**Für Administratoren:** Die Weboberfläche beginnt mit einer Übersicht. Sie zeigt zum Beispiel fehlgeschlagene Sicherungen, wenig Speicherplatz, wartende Einladungen und veraltete Versionen. Unter Benutzer lassen sich Geräte abmelden, das steht dann im Protokoll.',
+      '**Datenschutz:** Der Team-Server speichert für jeden PC den Namen, die Nexora-Version und wann er zuerst und zuletzt aktiv war. Eine IP-Adresse speichert er nicht. Administratoren sehen diese Angaben.',
+      '**Behoben:** Nach dem Abmelden konnte eine noch laufende Erneuerung die Anmeldung in seltenen Fällen wieder speichern.',
+    ],
+  },
+  {
     version: '0.62.0',
     date: '2026-12-01',
     title: 'Freie Seiten gemeinsam bearbeiten',

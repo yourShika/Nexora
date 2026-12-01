@@ -5,7 +5,7 @@ import { Button, dateTime, Field, LoadError, Loading, Note, Page } from './ui.js
 
 const AREAS = [['', 'Alle Bereiche'], ['user', 'Benutzer'], ['invite', 'Einladungen'], ['notebook', 'Notizbücher'], ['settings', 'Einstellungen'], ['backup', 'Sicherung']]
 const ACTIONS = {
-  'user.bootstrap': 'Erster Administrator', 'user.join': 'Zugang erhalten', 'user.role': 'Rolle geändert', 'user.status': 'Zugang geändert',
+  'user.bootstrap': 'Erster Administrator', 'user.join': 'Zugang erhalten', 'user.role': 'Rolle geändert', 'user.status': 'Zugang geändert', 'user.device': 'Gerät abgemeldet',
   'invite.create': 'Einladung erstellt', 'invite.resend': 'Einladung erneut gesendet', 'invite.revoke': 'Einladung beendet',
   'invite.accept': 'Einladung angenommen', 'invite.pending': 'Einladung mit anderem Konto angenommen', 'invite.confirm': 'Einladung bestätigt',
   'notebook.create': 'Notizbuch geteilt', 'notebook.end': 'Teilen beendet', 'notebook.share': 'Recht geändert', 'notebook.owner': 'Inhaber gewechselt',

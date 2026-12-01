@@ -83,13 +83,15 @@ export function TrashView({ items, onRestore, onPurge }) {
 }
 
 // Erster Klick fragt nach, zweiter löscht; nach 3 s zurück. compact: nur Symbol, bis scharf
-export function ConfirmButton({ onConfirm, compact }) {
+// label: etwas anderes als Löschen
+export function ConfirmButton({ onConfirm, compact, label }) {
   const [armed, setArmed] = useState(false)
   const timer = useRef()
   useEffect(() => () => clearTimeout(timer.current), [])
+  const sure = `Wirklich ${label?.toLowerCase() ?? 'löschen'}?`
   return (
     <button
-      aria-label={armed ? 'Wirklich löschen?' : 'Löschen'}
+      aria-label={armed ? sure : label ?? 'Löschen'}
       onClick={() => {
         if (armed) return onConfirm()
         setArmed(true)
@@ -97,7 +99,7 @@ export function ConfirmButton({ onConfirm, compact }) {
       }}
       className={`flex shrink-0 items-center gap-1.5 rounded-md ${compact ? 'p-1 text-xs' : 'px-2 py-1'} ${armed ? 'bg-danger text-white' : 'text-muted hover:bg-hover hover:text-danger'}`}
     >
-      <Trash size={compact ? 13 : 15} /> {armed ? 'Wirklich löschen?' : compact ? '' : 'Endgültig löschen'}
+      {!label && <Trash size={compact ? 13 : 15} />} {armed ? sure : compact ? '' : label ?? 'Endgültig löschen'}
     </button>
   )
 }

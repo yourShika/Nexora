@@ -1,6 +1,6 @@
 // Konten und Einladungen an einer Stelle
 import { useState } from 'react'
-import { EnvelopeSimple } from '@phosphor-icons/react'
+import { CaretDown, CaretRight, EnvelopeSimple } from '@phosphor-icons/react'
 import Select from '../../src/Select.jsx'
 import { api } from './api.js'
 import { Button, Confirm, CopyField, dateTime, Dialog, Field, LoadError, Loading, Note, Page, ROLES, useLoad } from './ui.jsx'
@@ -12,6 +12,7 @@ export default function Users({ me, onMeChanged }) {
   const [data, error, reload] = useLoad(() => api('GET', '/api/admin/users'))
   const [query, setQuery] = useState('')
   const [dialog, setDialog] = useState(null) // { kind: 'invite' | 'link' | 'confirm', … }
+  const [open, setOpen] = useState(null) // Konto, dessen Geräte zu sehen sind
   const close = () => setDialog(null)
   const hit = (...texts) => texts.some((t) => t?.toLowerCase().includes(query.trim().toLowerCase()))
 
@@ -48,6 +49,14 @@ export default function Users({ me, onMeChanged }) {
     })
   }
 
+  const askDevice = (u, d) => ask({
+    title: 'Gerät abmelden',
+    text: `${d.name || 'Dieser PC'} muss sich bei Nexora neu anmelden, ${u.name} kann das selbst tun. Die Kopien der Team-Notizbücher bleiben auf dem PC. Ist er verloren oder in fremden Händen, sperre stattdessen das Konto.`,
+    action: 'Abmelden',
+    danger: true,
+    run: async () => (await api('DELETE', `/api/admin/users/${u.id}/devices/${d.id}`), await reload()),
+  })
+
   const invitations = data?.invitations.filter((i) => hit(i.email, i.accountName, i.accountEmail)) ?? []
   const users = data?.users.filter((u) => hit(u.name, u.email)) ?? []
 
@@ -66,7 +75,11 @@ export default function Users({ me, onMeChanged }) {
             <h2 id="konten" className="mb-1 text-base font-semibold">Konten</h2>
             {users.length === 0 && <p className="py-3 text-muted">Kein Konto passt zu dieser Suche.</p>}
             <ul>
-              {users.map((u) => (
+              {users.map((u) => {
+                const devices = data.devices.filter((d) => d.userId === u.id)
+                const on = open === u.id
+                const Caret = on ? CaretDown : CaretRight
+                return (
                 <li key={u.id} className={ROW}>
                   <div className="min-w-0">
                     <p className="truncate font-medium">{u.name}{u.id === me.id && <span className="font-normal text-muted"> (du)</span>}</p>
@@ -74,6 +87,9 @@ export default function Users({ me, onMeChanged }) {
                     <p className={u.status === 'blocked' ? 'text-danger' : 'text-muted'}>{u.status === 'blocked' ? 'Gesperrt' : `Zuletzt da: ${dateTime(u.lastSeen)}`}</p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    {devices.length > 0 && (
+                      <Button aria-expanded={on} aria-controls={`geraete-${u.id}`} aria-label={`Geräte von ${u.name}: ${devices.length}`} onClick={() => setOpen(on ? null : u.id)}><Caret size={16} aria-hidden /> Geräte ({devices.length})</Button>
+                    )}
                     <Select aria-label={`Rolle von ${u.name}`} value={u.role} onChange={(e) => askRole(u, e.target.value)} className="min-h-9 w-40 rounded-md border border-line bg-raised px-3 py-1.5">
                       {ROLE_OPTIONS.map(([value, text]) => <option key={value} value={value}>{text}</option>)}
                     </Select>
@@ -81,8 +97,23 @@ export default function Users({ me, onMeChanged }) {
                       ? <Button aria-label={`${u.name} entsperren`} onClick={() => ask({ title: `${u.name} entsperren`, text: `${u.name} kommt wieder auf den Server, als ${ROLES[u.role]}.`, action: 'Entsperren', run: () => change(u, { status: 'active' }) })}>Entsperren</Button>
                       : <Button aria-label={`${u.name} sperren`} onClick={() => askBlock(u)}>Sperren</Button>}
                   </div>
+                  {on && devices.length > 0 && (
+                    <ul id={`geraete-${u.id}`} className="rounded-lg border border-line px-4 sm:col-span-2">
+                      {devices.map((d) => (
+                        <li key={d.id} className={ROW}>
+                          <div className="min-w-0">
+                            <p className="break-words font-medium">{d.name || 'PC ohne Namen'}</p>
+                            <p className="text-muted">{d.version ? `Nexora ${d.version}, zuletzt` : 'Zuletzt'} aktiv {dateTime(d.lastSeen)}</p>
+                            <p className="text-muted">Erfasst seit {dateTime(d.firstSeen)}</p>
+                          </div>
+                          <Button aria-label={`${d.name || 'PC ohne Namen'} von ${u.name} abmelden`} onClick={() => askDevice(u, d)}>Abmelden</Button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                 </li>
-              ))}
+                )
+              })}
             </ul>
           </section>
         </div>

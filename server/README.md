@@ -1,6 +1,6 @@
 # Nexora-Server
 
-Gemeinsamer Server für das Team. Stand 0.61.0: Anmeldung mit Microsoft, Team-Notizbücher mit Rechten, Bildern, Anhängen, gemeinsamem Schreiben und Zuweisen, Weboberfläche für Benutzer, Rollen, Einladungen und Rechte, Mailversand, Sicherung und Protokoll. Private Notizen bleiben immer auf dem eigenen PC.
+Gemeinsamer Server für das Team. Stand 0.63.0: Anmeldung mit Microsoft, Geräteliste und Übersicht, Team-Notizbücher mit Rechten, Bildern, Anhängen, gemeinsamem Schreiben und Zuweisen, Weboberfläche für Benutzer, Rollen, Einladungen und Rechte, Mailversand, Sicherung und Protokoll. Private Notizen bleiben immer auf dem eigenen PC.
 
 Ein Container ohne eigene Datenbank daneben. Alle Daten liegen im Volume `/data`.
 
@@ -51,6 +51,8 @@ Aus der **Übersicht** der App-Registrierung braucht der Server die **Anwendungs
 
 Alles Weitere stellst du in der Weboberfläche ein. Es gilt sofort und übersteht Neustart und Update.
 
+- **Übersicht** (ab 0.63.0): Startseite für Administratoren. Oben stehen Hinweise, zum Beispiel zu fehlgeschlagenen oder alten Sicherungen, weniger als 2 GB freiem Speicher, wartenden Einladungen und veralteten Nexora-Versionen. Darunter steht der Stand des Servers. Bilder und Anhänge sind bei den Größen nicht mitgezählt.
+- **Geräte** (ab 0.63.0): Unter **Benutzer** siehst du die angemeldeten PCs und kannst sie abmelden, in der App jede Person ihre eigenen. Der PC muss sich danach neu anmelden. **Kopien und nicht übertragene Änderungen bleiben dort.** Gespeichert werden PC-Name, Version, erste und letzte Aktivität, keine IP-Adresse. Nach dem Abmelden löscht der Server Name und Version aus der Geräteliste. Kennung und Zeiten bleiben, damit sie nicht wieder gilt. Der PC-Name bleibt im Protokoll. Frag bei Bedarf euren Datenschutz oder Betriebsrat. Apps vor 0.63.0 erscheinen nicht. **Das Abmelden schützt nicht vor einer manipulierten App. Bei Verlust oder Missbrauch sperrst du das Konto.** Die Sperre verhindert den Zugriff auf den Server, löscht aber keine Kopien vom PC.
 - **Benutzer:** Rolle ändern, sperren, einladen. Eine Sperre gilt sofort, auch für laufende Anmeldungen. Den letzten aktiven Administrator kann niemand herabstufen oder sperren.
 - **Einladungen:** Der Link gilt einmal und standardmäßig 7 Tage. Gespeichert ist nur ein Prüfwert, darum zeigt Nexora den Link nur einmal an. „Erneut senden“ erzeugt einen neuen, der alte gilt dann nicht mehr. Wer als **Mitglied** eingeladen ist, braucht nur die Desktop-App: Meldet sich die Person mit der eingeladenen Adresse an, gilt die Einladung ohne den Link. Dafür zählt der Anmeldename aus Entra (`preferred_username`, ersatzweise `upn`). **Administratoren** müssen den Link im Browser öffnen. Dort nehmen auch alle mit einer anderen Adresse an (Alias, Gast, weitergeleiteter Link). Passt ihre Adresse nicht zur Einladung, muss ein Administrator bestätigen.
 - **Einstellungen → Zugang:** nur Eingeladene (Standard) oder alle, die sich bei der Entra-App anmelden dürfen.

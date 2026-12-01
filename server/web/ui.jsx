@@ -4,6 +4,11 @@ import { ArrowClockwise, Check, CheckCircle, Copy, WarningCircle } from '@phosph
 import Select from '../../src/Select.jsx'
 
 export const ROLES = { admin: 'Administrator', member: 'Mitglied' }
+export function size(bytes) {
+  if (bytes < 1048576) return `${Math.ceil(bytes / 1024)} KB`
+  const [by, unit] = bytes < 1024 ** 3 ? [1048576, 'MB'] : [1024 ** 3, 'GB']
+  return `${(bytes / by).toLocaleString('de-DE', { maximumFractionDigits: 1 })} ${unit}`
+}
 export const dateTime = (iso) => new Date(iso).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' })
 
 const KINDS = {

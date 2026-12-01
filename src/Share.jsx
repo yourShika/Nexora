@@ -105,7 +105,7 @@ export default function ShareDialog({ node, onClose }) {
         {error && (
           <p role="alert" className="mt-4 text-danger">
             {error}
-            {error === 'Nicht angemeldet' && (
+            {/^(Nicht angemeldet|Dieser PC wurde vom Team-Server abgemeldet)$/.test(error) && (
               <>
                 {'. '}
                 <button onClick={() => (onClose(), app.openTeamSettings())} className="underline">Am Team-Server anmelden</button>

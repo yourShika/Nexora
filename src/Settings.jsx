@@ -12,6 +12,7 @@ import { addOwnWord, loadWriting, onWritingChange, removeNever, removeOwnWord, s
 import { BACKUP_DEFAULTS, loadBackupSettings } from './backup.js'
 import { deleteImages, unusedImages } from './images.js'
 import { shells } from './runner.js'
+import { team } from './team.js'
 import { useApp } from './ctx.js'
 import { vault } from './Vault.jsx'
 import { FOLDER as OUTLOOK_FOLDER } from './outlook.js'
@@ -168,6 +169,55 @@ function RunbookSection() {
   )
 }
 
+// Eigene Anmeldungen auf allen PCs. Diesen PC meldet man über „Abmelden“ ab
+function Devices() {
+  const [list, setList] = useState(null)
+  const [busy, setBusy] = useState('')
+  const [error, setError] = useState('')
+  const load = () => team.api('GET', '/api/devices').then((r) => (setList(r.devices), setError('')))
+  // Server vor 0.63.0 kennt die Liste noch nicht
+  const failed = (e) => (e.status === 404 ? setList([]) : setError(e.message))
+  useEffect(() => {
+    load().catch(failed)
+  }, [])
+  async function end(d) {
+    setBusy(d.id)
+    try {
+      await team.api('DELETE', `/api/devices/${d.id}`)
+      await load()
+    } catch (e) {
+      setError(e.message)
+    }
+    setBusy('')
+  }
+  if (list?.length === 0) return null
+  return (
+    <div className="mt-6">
+      <h3 className="mb-1 font-medium">Meine Geräte</h3>
+      <p className="mb-2 text-sm text-muted">Hier bist du mit Nexora angemeldet. Nach dem Abmelden musst du dich auf dem PC neu anmelden. Seine Kopien der Team-Notizbücher bleiben dort.</p>
+      {!list && !error && <p className="text-sm text-muted">Wird geladen …</p>}
+      <ul className="divide-y divide-line">
+        {list?.map((d) => (
+          <li key={d.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
+            <div className="min-w-0">
+              <p className="break-words">{d.name || 'PC ohne Namen'}{d.current && <span className="text-muted"> (dieser PC)</span>}</p>
+              <p className="text-sm text-muted">
+                {d.version && `Nexora ${d.version}, `}zuletzt aktiv {new Date(d.lastSeen).toLocaleString('de-DE', { dateStyle: 'medium', timeStyle: 'short' })}
+              </p>
+            </div>
+            {!d.current && (busy === d.id ? <span className="text-sm text-muted">Wird abgemeldet …</span> : <ConfirmButton label="Abmelden" onConfirm={() => end(d)} />)}
+          </li>
+        ))}
+      </ul>
+      {error && (
+        <p role="alert" className="mt-2 text-sm text-danger">
+          {error} <button onClick={() => load().catch(failed)} className="underline">Noch einmal versuchen</button>
+        </p>
+      )}
+    </div>
+  )
+}
+
 // Anmeldung am Team-Server (Stufe 5): Microsoft-Anmeldung im Browser, Token bleibt verschlüsselt auf diesem PC
 export function TeamSection() {
   const [status, setStatus] = useState(null)
@@ -228,7 +278,12 @@ export function TeamSection() {
         </div>
       )}
       {busy && <p className="mt-2 text-sm text-muted" aria-live="polite">{busy}</p>}
-      {(error || status?.error) && <p className="mt-2 text-sm text-danger">{error || `Keine Verbindung zum Team-Server: ${status.error}`}</p>}
+      {(error || status?.error) && (
+        <p className="mt-2 text-sm text-danger">
+          {error || (status.ended ? `${status.error}. Deine Kopien und Änderungen sind noch da. Nach dem Anmelden geht der Abgleich weiter.` : `Keine Verbindung zum Team-Server: ${status.error}`)}
+        </p>
+      )}
+      {user && <Devices />}
     </section>
   )
 }

@@ -28,12 +28,27 @@ struct Config {
 struct Saved {
     server: String,
     config: Config,
-    refresh: String,
+    refresh: String, // leer: der Team-Server hat diesen PC abgemeldet
+    // Kennung dieser Anmeldung für die Geräteliste, bei jeder Anmeldung neu. Fehlt bei Anmeldungen von vor 0.63.0
+    #[serde(default)]
+    device: String,
 }
 
-// Zugriffstoken und Ablauf
+// Zugriffstoken und Ablauf, gehört zur Anmeldung device
+#[derive(Clone)]
+struct Session {
+    device: String,
+    token: String,
+    until: Instant,
+}
+
 #[derive(Default, Clone)]
-pub struct Team(Arc<Mutex<Option<(String, Instant)>>>);
+pub struct Team(Arc<Mutex<Option<Session>>>);
+
+// team.bin immer nur hiermit lesen und ändern: eine noch laufende Erneuerung darf keine beendete Anmeldung zurückholen
+static FILE: Mutex<()> = Mutex::new(());
+
+const ENDED: &str = "Dieser PC wurde vom Team-Server abgemeldet";
 
 fn http() -> Result<reqwest::Client, String> {
     http_with(Duration::from_secs(20))
@@ -149,21 +164,56 @@ fn saved_file(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_config_dir().map_err(|e| e.to_string())?.join("team.bin"))
 }
 
-fn load(app: &AppHandle) -> Option<Saved> {
-    let bytes = dpapi::unprotect(&fs::read(saved_file(app).ok()?).ok()?).ok()?;
-    serde_json::from_slice(&bytes).ok()
+fn read_file(file: &Path) -> Option<Saved> {
+    serde_json::from_slice(&dpapi::unprotect(&fs::read(file).ok()?).ok()?).ok()
 }
 
-fn store(app: &AppHandle, saved: &Saved) -> Result<(), String> {
-    let file = saved_file(app)?;
+fn write_file(file: &Path, saved: &Saved) -> Result<(), String> {
     fs::create_dir_all(file.parent().unwrap()).map_err(|e| e.to_string())?;
     fs::write(file, dpapi::protect(&serde_json::to_vec(saved).unwrap())?).map_err(|e| e.to_string())
 }
 
-async fn get_json(http: &reqwest::Client, url: &str, bearer: Option<&str>) -> Result<Value, String> {
+fn load_file(file: &Path) -> Option<Saved> {
+    let _lock = FILE.lock().unwrap();
+    let mut saved = read_file(file)?;
+    if saved.device.is_empty() {
+        saved.device = random(24);
+        // Lässt sie sich nicht speichern, lieber keine Kennung als bei jeder Anfrage eine neue
+        if write_file(file, &saved).is_err() {
+            saved.device.clear();
+        }
+    }
+    Some(saved)
+}
+
+// Neuer Erneuerungs-Token, leer zum Beenden. Nur, solange dieselbe Anmeldung noch gilt
+fn renew_file(file: &Path, device: &str, refresh: &str) -> Result<(), String> {
+    let _lock = FILE.lock().unwrap();
+    match read_file(file) {
+        Some(saved) if saved.device == device && !saved.refresh.is_empty() => write_file(file, &Saved { refresh: refresh.to_string(), ..saved }),
+        _ => Ok(()),
+    }
+}
+
+fn load(app: &AppHandle) -> Option<Saved> {
+    load_file(&saved_file(app).ok()?)
+}
+
+// Damit erkennt der Server diesen PC in der Geräteliste
+fn identify(req: reqwest::RequestBuilder, device: &str) -> reqwest::RequestBuilder {
+    if device.is_empty() {
+        return req;
+    }
+    let name = std::env::var("COMPUTERNAME").unwrap_or_default();
+    let name = url::form_urlencoded::byte_serialize(name.as_bytes()).collect::<String>().replace('+', "%20");
+    req.header("x-nexora-device", device).header("x-nexora-name", name).header("x-nexora-version", env!("CARGO_PKG_VERSION"))
+}
+
+// login: Zugriffstoken und Kennung der Anmeldung
+async fn get_json(http: &reqwest::Client, url: &str, login: Option<(&str, &str)>) -> Result<Value, String> {
     let mut req = http.get(url);
-    if let Some(t) = bearer {
-        req = req.bearer_auth(t);
+    if let Some((token, device)) = login {
+        req = identify(req.bearer_auth(token), device);
     }
     let res = req.send().await.map_err(|e| format!("Server nicht erreichbar: {e}"))?;
     let status = res.status();
@@ -183,9 +233,10 @@ async fn token_request(http: &reqwest::Client, cfg: &Config, form: &[(&str, &str
     Err(body["error_description"].as_str().or(body["error"].as_str()).unwrap_or("Anmeldung abgelehnt").lines().next().unwrap_or_default().to_string())
 }
 
-fn remember(team: &Team, tokens: &Value) {
+fn remember(team: &Team, device: &str, tokens: &Value) {
     let secs = tokens["expires_in"].as_u64().unwrap_or(3600).saturating_sub(60);
-    *team.0.lock().unwrap() = Some((tokens["access_token"].as_str().unwrap_or_default().to_string(), Instant::now() + Duration::from_secs(secs)));
+    let token = tokens["access_token"].as_str().unwrap_or_default().to_string();
+    *team.0.lock().unwrap() = Some(Session { device: device.to_string(), token, until: Instant::now() + Duration::from_secs(secs) });
 }
 
 // Erste Zeile der Browser-Antwort: "GET /?code=…&state=… HTTP/1.1" → Code oder Fehlermeldung
@@ -267,51 +318,75 @@ pub async fn team_login(app: AppHandle, team: State<'_, Team>, server: String) -
     )
     .await?;
     let refresh = tokens["refresh_token"].as_str().ok_or("Entra hat keinen Erneuerungs-Token geschickt (offline_access fehlt?)")?.to_string();
-    store(&app, &Saved { server: server.clone(), config: cfg, refresh })?;
-    remember(&team, &tokens);
-    let me = get_json(&http, &format!("{server}/api/me"), Some(tokens["access_token"].as_str().unwrap_or_default())).await?;
+    let saved = Saved { server: server.clone(), config: cfg, refresh, device: random(24) };
+    {
+        let _lock = FILE.lock().unwrap();
+        write_file(&saved_file(&app)?, &saved)?;
+    }
+    remember(&team, &saved.device, &tokens);
+    let me = get_json(&http, &format!("{server}/api/me"), Some((tokens["access_token"].as_str().unwrap_or_default(), &saved.device))).await?;
     Ok(json!({ "connected": true, "server": server, "user": me }))
 }
 
 // Gültiger Zugriffstoken: aus dem Speicher oder mit dem Erneuerungs-Token frisch geholt
-async fn access_token(app: &AppHandle, team: &Team, http: &reqwest::Client) -> Result<(String, String), String> {
+async fn access_token(app: &AppHandle, team: &Team, http: &reqwest::Client) -> Result<(Saved, String), String> {
     let saved = load(app).ok_or("Nicht angemeldet")?;
-    if let Some((token, until)) = team.0.lock().unwrap().clone() {
-        if Instant::now() < until {
-            return Ok((saved.server, token));
+    if saved.refresh.is_empty() {
+        return Err(ENDED.into());
+    }
+    if let Some(s) = team.0.lock().unwrap().clone() {
+        if s.device == saved.device && Instant::now() < s.until {
+            return Ok((saved, s.token));
         }
     }
-    let scope = format!("{} offline_access openid profile", saved.config.scope);
-    let tokens = token_request(http, &saved.config, &[("client_id", &saved.config.client_id), ("grant_type", "refresh_token"), ("refresh_token", &saved.refresh), ("scope", &scope)]).await?;
+    let tokens = refresh(http, &saved).await?;
     // Entra tauscht den Erneuerungs-Token bei jeder Nutzung aus
     if let Some(r) = tokens["refresh_token"].as_str() {
-        store(app, &Saved { server: saved.server.clone(), config: saved.config.clone(), refresh: r.to_string() })?;
+        renew_file(&saved_file(app)?, &saved.device, r)?;
     }
-    remember(team, &tokens);
-    Ok((saved.server, tokens["access_token"].as_str().unwrap_or_default().to_string()))
+    remember(team, &saved.device, &tokens);
+    Ok((saved, tokens["access_token"].as_str().unwrap_or_default().to_string()))
+}
+
+async fn refresh(http: &reqwest::Client, saved: &Saved) -> Result<Value, String> {
+    let scope = format!("{} offline_access openid profile", saved.config.scope);
+    token_request(http, &saved.config, &[("client_id", &saved.config.client_id), ("grant_type", "refresh_token"), ("refresh_token", &saved.refresh), ("scope", &scope)]).await
 }
 
 #[tauri::command]
 pub async fn team_status(app: AppHandle, team: State<'_, Team>) -> Result<Value, String> {
     let Some(saved) = load(&app) else { return Ok(json!({ "connected": false })) };
-    let http = http()?;
-    let result = async {
-        let (server, token) = access_token(&app, team.inner(), &http).await?;
-        get_json(&http, &format!("{server}/api/me"), Some(&token)).await
-    }
-    .await;
+    let result = async { request(&app, team.inner(), reqwest::Method::GET, me_url, "/api/me", 20, None).await?.json::<Value>().await.map_err(offline) }.await;
     Ok(match result {
         Ok(me) => json!({ "connected": true, "server": saved.server, "user": me }),
-        Err(e) => json!({ "connected": false, "server": saved.server, "error": e }),
+        Err(e) => json!({ "connected": false, "server": saved.server, "error": e.message, "ended": e.code.as_deref() == Some("device_ended") }),
     })
 }
 
 #[tauri::command]
 pub async fn team_logout(app: AppHandle, team: State<'_, Team>) -> Result<(), String> {
-    *team.0.lock().unwrap() = None;
     let file = saved_file(&app)?;
-    if file.exists() {
-        fs::remove_file(file).map_err(|e| e.to_string())?;
+    let (saved, session) = {
+        let _lock = FILE.lock().unwrap();
+        let saved = read_file(&file);
+        if file.exists() {
+            fs::remove_file(&file).map_err(|e| e.to_string())?;
+        }
+        (saved, team.0.lock().unwrap().take())
+    };
+    // Auch aus der Geräteliste nehmen. shortcut: ohne Verbindung bleibt der PC dort stehen, bis ihn jemand abmeldet
+    if let Some(saved) = saved.filter(|s| !s.refresh.is_empty() && !s.device.is_empty()) {
+        tauri::async_runtime::spawn(async move {
+            let Ok(http) = http() else { return };
+            let token = match session.filter(|s| s.device == saved.device && Instant::now() < s.until) {
+                Some(s) => s.token,
+                None => match refresh(&http, &saved).await {
+                    Ok(tokens) => tokens["access_token"].as_str().unwrap_or_default().to_string(),
+                    Err(_) => return,
+                },
+            };
+            let _ = identify(http.delete(format!("{}/api/devices/{}", saved.server, saved.device)).bearer_auth(token), &saved.device).send().await;
+        });
     }
     Ok(())
 }
@@ -337,22 +412,38 @@ fn offline(message: impl ToString) -> Failure {
     Failure { message: message.to_string(), offline: true, ..Default::default() }
 }
 
+// Zählt wie ohne Verbindung: der Abgleich ruht, Kopien und eigene Änderungen bleiben auf diesem PC
+fn ended() -> Failure {
+    Failure { code: Some("device_ended".into()), ..offline(ENDED) }
+}
+
 // Das Frontend erreicht mit dem Token nur diese Pfade des eigenen Servers
 fn api_url(server: &str, path: &str) -> Result<url::Url, String> {
     let url = url::Url::parse(&format!("{server}{path}")).map_err(|_| "Ungültiger Pfad")?;
     let base = url::Url::parse(server).map_err(|_| "Die Adresse ist ungültig")?;
     let rest = url.path().strip_prefix(base.path().trim_end_matches('/')).unwrap_or_default();
-    let allowed = ["/api/notebooks", "/api/people"].iter().any(|p| rest.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with('/')));
+    let allowed = ["/api/notebooks", "/api/people", "/api/devices"].iter().any(|p| rest.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with('/')));
     if url.origin() != base.origin() || !path.starts_with('/') || !allowed {
         return Err("Ungültiger Pfad".into());
     }
     Ok(url)
 }
 
+// Eigene Abfrage des Kontos (team_status), nicht für das Frontend
+fn me_url(server: &str, _: &str) -> Result<url::Url, String> {
+    url::Url::parse(&format!("{server}/api/me")).map_err(|_| "Die Adresse ist ungültig".into())
+}
+
 async fn call(app: &AppHandle, team: &Team, method: reqwest::Method, path: &str, timeout: u64, body: Option<(&str, Vec<u8>)>) -> Result<reqwest::Response, Failure> {
+    request(app, team, method, api_url, path, timeout, body).await
+}
+
+async fn request(
+    app: &AppHandle, team: &Team, method: reqwest::Method, to: fn(&str, &str) -> Result<url::Url, String>, path: &str, timeout: u64, body: Option<(&str, Vec<u8>)>,
+) -> Result<reqwest::Response, Failure> {
     let http = http_builder().connect_timeout(Duration::from_secs(10)).timeout(Duration::from_secs(timeout)).build().map_err(|e| e.to_string())?;
-    let (server, token) = access_token(app, team, &http).await.map_err(offline)?;
-    let mut req = http.request(method, api_url(&server, path)?).bearer_auth(token);
+    let (saved, token) = access_token(app, team, &http).await.map_err(|e| if e == ENDED { ended() } else { offline(e) })?;
+    let mut req = identify(http.request(method, to(&saved.server, path)?).bearer_auth(token), &saved.device);
     if let Some((kind, data)) = body {
         req = req.header("content-type", kind).body(data);
     }
@@ -365,6 +456,10 @@ async fn call(app: &AppHandle, team: &Team, method: reqwest::Method, path: &str,
         *team.0.lock().unwrap() = None; // beim nächsten Mal einen frischen Token holen
     }
     let body: Value = res.json().await.unwrap_or_default();
+    if body["code"] == "device_ended" {
+        renew_file(&saved_file(app)?, &saved.device, "")?;
+        return Err(ended());
+    }
     Err(Failure {
         message: body["error"].as_str().map(str::to_string).unwrap_or_else(|| format!("Der Server meldet Fehler {}", status.as_u16())),
         status: Some(status.as_u16()),
@@ -508,6 +603,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn beendete_anmeldung_kommt_nicht_zurueck() {
+        let dir = std::env::temp_dir().join(format!("nexora-team-{}", random(8)));
+        let file = dir.join("team.bin");
+        let config = Config { tenant: "t".into(), client_id: "c".into(), authority: "a".into(), scope: "s".into() };
+        // Anmeldung von vor 0.63.0: bekommt einmal eine Kennung, die bleibt
+        fs::create_dir_all(&dir).unwrap();
+        let old = json!({ "server": "https://nexora.firma.local", "config": config, "refresh": "eins" });
+        fs::write(&file, dpapi::protect(&serde_json::to_vec(&old).unwrap()).unwrap()).unwrap();
+        let first = load_file(&file).unwrap();
+        assert_eq!((first.device.len(), first.refresh.as_str()), (32, "eins"));
+        assert_eq!(load_file(&file).unwrap().device, first.device);
+        renew_file(&file, &first.device, "zwei").unwrap();
+        assert_eq!(load_file(&file).unwrap().refresh, "zwei");
+        // Vom Server abgemeldet: eine noch laufende Erneuerung ändert nichts mehr
+        renew_file(&file, &first.device, "").unwrap();
+        renew_file(&file, &first.device, "drei").unwrap();
+        let ended = load_file(&file).unwrap();
+        assert_eq!((ended.refresh.as_str(), ended.server.as_str()), ("", "https://nexora.firma.local"));
+        // Neu angemeldet: die alte Anmeldung kann die neue weder ändern noch beenden
+        write_file(&file, &Saved { refresh: "neu".into(), device: random(24), ..ended }).unwrap();
+        renew_file(&file, &first.device, "vier").unwrap();
+        renew_file(&file, &first.device, "").unwrap();
+        assert_eq!(load_file(&file).unwrap().refresh, "neu");
+        // Selbst abgemeldet: nichts legt die Datei wieder an
+        fs::remove_file(&file).unwrap();
+        renew_file(&file, &first.device, "fuenf").unwrap();
+        assert!(!file.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn pkce_nach_rfc_7636() {
         assert_eq!(challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
         assert_ne!(random(32), random(32));
@@ -562,7 +688,7 @@ mod tests {
     fn nur_erlaubte_pfade_am_eigenen_server() {
         let ok = |p| api_url("https://nexora.firma.local", p).map(|u| u.to_string());
         assert_eq!(ok("/api/notebooks/nb-1/changes?since=0").unwrap(), "https://nexora.firma.local/api/notebooks/nb-1/changes?since=0");
-        assert!(ok("/api/notebooks").is_ok() && ok("/api/people").is_ok());
+        assert!(ok("/api/notebooks").is_ok() && ok("/api/people").is_ok() && ok("/api/devices/abc").is_ok());
         assert!(api_url("https://firma.local/nexora", "/api/people").is_ok());
         for p in ["/api/admin/users", "/api/notebooks/../admin/users", "/api/notebooks/%2e%2e/admin/users", "/api/notebooksx", "@boese.test/api/notebooks", ".boese.test/api/notebooks", "/api/me", "//api/notebooks"] {
             assert!(ok(p).is_err(), "{p}");

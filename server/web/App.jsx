@@ -1,12 +1,13 @@
 // Rahmen der Weboberfläche: Anmeldung, Einladung, Navigation nach Rolle
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowClockwise, ClockCounterClockwise, DownloadSimple, GearSix, Notebook, List, SignOut, UserCircle, UsersThree, X } from '@phosphor-icons/react'
+import { ArrowClockwise, ClockCounterClockwise, DownloadSimple, Gauge, GearSix, Notebook, List, SignOut, UserCircle, UsersThree, X } from '@phosphor-icons/react'
 import icon from '../../src-tauri/icons/icon.svg'
 import { api } from './api.js'
 import Audit from './Audit.jsx'
 import { login, logout, SignedOut, startAuth } from './auth.js'
 import Download from './Download.jsx'
 import Notebooks from './Notebooks.jsx'
+import Overview from './Overview.jsx'
 import Settings from './Settings.jsx'
 import { signInError } from './signin.js'
 import { Button, CopyField, dateTime, LinkButton, Loading, Note, Page, ROLES } from './ui.jsx'
@@ -15,6 +16,7 @@ import Users from './Users.jsx'
 const INVITE = 'nexora-einladung'
 const APP = '/app' // Download der Desktop-App, ohne Anmeldung
 const PAGES = {
+  '/uebersicht': ['Übersicht', Gauge, true],
   '/konto': ['Mein Konto', UserCircle],
   '/notizbuecher': ['Notizbücher', Notebook],
   '/benutzer': ['Benutzer', UsersThree, true],
@@ -87,10 +89,10 @@ export default function App({ config }) {
   }
   const { me } = state
   const allowed = Object.entries(PAGES).filter(([, p]) => !p[2] || me.role === 'admin').map(([p]) => p)
-  const here = allowed.includes(path) ? path : allowed.includes('/benutzer') && path === '/' ? '/benutzer' : '/konto'
+  const here = allowed.includes(path) ? path : allowed.includes('/uebersicht') && path === '/' ? '/uebersicht' : '/konto'
   return (
     <Shell me={me} here={here} pages={allowed} go={go}>
-      {here === '/notizbuecher' ? <Notebooks me={me} /> : here === '/benutzer' ? <Users me={me} onMeChanged={enter} /> : here === '/einstellungen' ? <Settings me={me} /> : here === '/protokoll' ? <Audit /> : <Account me={me} />}
+      {here === '/uebersicht' ? <Overview go={go} /> : here === '/notizbuecher' ? <Notebooks me={me} /> : here === '/benutzer' ? <Users me={me} onMeChanged={enter} /> : here === '/einstellungen' ? <Settings me={me} /> : here === '/protokoll' ? <Audit /> : <Account me={me} />}
     </Shell>
   )
 }

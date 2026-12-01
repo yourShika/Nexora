@@ -1,9 +1,8 @@
 // Einstellungen des Servers. Jeder Abschnitt speichert für sich; angezeigt wird immer der Stand vom Server
 import { useState } from 'react'
 import { api } from './api.js'
-import { Button, dateTime, Field, LoadError, Loading, Note, Page, useLoad } from './ui.jsx'
+import { Button, dateTime, Field, LoadError, Loading, Note, Page, size, useLoad } from './ui.jsx'
 
-const size = (bytes) => (bytes < 1048576 ? `${Math.ceil(bytes / 1024)} KB` : `${(bytes / 1048576).toLocaleString('de-DE', { maximumFractionDigits: 1 })} MB`)
 
 export default function Settings({ me }) {
   const [data, error, reload, setData] = useLoad(() => api('GET', '/api/admin/settings'))
