@@ -2,6 +2,19 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.62.0',
+    date: '2026-12-01',
+    title: 'Freie Seiten gemeinsam bearbeiten',
+    items: [
+      '**Freie Seiten im Team:** Mehrere schreiben jetzt gleichzeitig auf freien Seiten, auch im selben Kasten und mit farbigen Schreibmarken. Auch Kästen verschieben geht gleichzeitig. Offline Geändertes kommt später dazu.',
+      '**Gemeinsam zeichnen:** Fertige Striche erscheinen bei den anderen, auf freien Seiten und in Zeichnungsblöcken. Rückgängig nimmt nur deine eigenen Striche und Änderungen zurück.',
+      '**Gelöschte Kästen:** Schreibt jemand gleichzeitig in einem gelöschten Kasten weiter, kommt er mit dem ganzen Text zurück.',
+      '**Behoben, Umwandeln:** Wer eine geteilte Seite direkt nach dem Schreiben umgewandelt hat, bekam manchmal die alte Art zurück, dazu eine Kopie. Unnötige Kopien bei anderen gibt es dabei auch nicht mehr.',
+      '**Behoben, Zusammenführen:** Unveränderte Absätze stehen nicht mehr doppelt da. Kommt eine Änderung bei geschlossener Seite an, aktualisieren sich Anzeige und Aufgaben-Fortschritt jetzt sicher.',
+      '**Team-Notizbücher:** Zuerst den Team-Server auf 0.62.0 aktualisieren, dann alle PCs. Bis dahin ruht der Abgleich, deine Änderungen bleiben auf dem PC.',
+    ],
+  },
+  {
     version: '0.61.1',
     date: '2026-12-01',
     title: 'Flüssig schreiben im Team',

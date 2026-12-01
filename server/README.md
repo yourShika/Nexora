@@ -115,7 +115,7 @@ Die Desktop-Apps merken, dass der Server auf einem älteren Stand ist, und führ
 
 Kommt der Installer vom Team-Server, ist die Adresse meist schon eingetragen. Die Einrichtung zeigt sie beim ersten Start an, bei vorhandenen Installationen erscheint einmal ein Hinweis. Sonst: **Einstellungen → Team-Server**, Adresse eintragen (`https://nexora.firma.local`), **Mit Microsoft anmelden**. Die App öffnet nur Anmeldeseiten von Microsoft. Der Browser öffnet die Microsoft-Anmeldung; danach zeigt Nexora „Angemeldet als …“. Die Anmeldung bleibt gespeichert, verschlüsselt mit Windows (DPAPI, nur für den eigenen Benutzer).
 
-**Server und Apps müssen zusammenpassen:** Ab 0.58.0 brauchen der Server und alle Apps mindestens Version 0.58.0. Zuerst den Server aktualisieren, dann die Apps. Ältere Apps können ihre Änderungen so lange nicht übertragen, sie bleiben auf dem PC und kommen nach dem Update. Zum Teilen: Rechtsklick auf das Notizbuch, **Teilen …**. Notizbücher aus dem Bereich Privat und solche mit einer Verbindung zu OneNote oder Obsidian lassen sich nicht teilen. Verschiebe sie zuerst in den Bereich Arbeit oder löse die Verbindung.
+**Server und Apps müssen zusammenpassen:** Ab 0.62.0 brauchen der Server und alle Apps mindestens Version 0.62.0 (davor 0.58.0). Zuerst den Server aktualisieren, dann die Apps. Ältere Apps können ihre Änderungen so lange nicht übertragen, sie bleiben auf dem PC und kommen nach dem Update. Zum Teilen: Rechtsklick auf das Notizbuch, **Teilen …**. Notizbücher aus dem Bereich Privat und solche mit einer Verbindung zu OneNote oder Obsidian lassen sich nicht teilen. Verschiebe sie zuerst in den Bereich Arbeit oder löse die Verbindung.
 
 ### Wenn die Anmeldung im Browser scheitert
 

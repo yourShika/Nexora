@@ -181,6 +181,22 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
   - **Gemessen** (30 s Tippen auf einer Seite mit 50.000 Zeichen, 802 Einträge im Notizbuch, eine zweite Person schreibt mit; vorher → jetzt): Blockaden über 200 ms 20 → 0, Oberfläche insgesamt blockiert 9,0 s → 0,1 s, längstes Stocken 1.145 → 109 ms, je Taste 21 → 5 ms, Wechsel der Anzeige 98 → 4. „Vorher“ wurde auf dem Entwicklungsstand für 0.62.0 gemessen, der hier denselben Weg nutzt.
   - Tests: Beide Datenfehler sind erst mit Tests nachgestellt, dann behoben (`livetext.test.js`). Dazu kommen Tests für seltenes Speichern, wartendes Markdown und den Baum.
   - Offen: Ändern zwei PCs unabhängig voneinander eine Seite von außen, kann beim Zusammenführen ein unbeteiligter Abschnitt doppelt erscheinen (5 von 2.838 echten Seiten). Es geht kein Wort verloren.
+- **0.62.0 (Freie Seiten gemeinsam, 2026-12-01):** freie Seiten und Zeichnungsblöcke gleichzeitig bearbeiten.
+  - Entscheidungen (2026-11-30): überall gleichzeitig, auch im selben Kasten. Striche erscheinen, wenn sie fertig sind. Auch Zeichnungsblöcke auf normalen Seiten führen Strich für Strich zusammen.
+  - `SYNC` steht auf 3. **Zuerst den Server aktualisieren, dann alle Apps.** Bis dahin ruht der Abgleich.
+  - Freie Seiten (`teamfree.js`): ein Yjs-Dokument je Seite. Map `boxes` (Lage, Breite, gelöscht), je Kasten ein eigener Text `box:<id>`, Map `ink` (ein Eintrag je Strich). Die Angaben zu einem Kasten werden nie gelöscht. Er gilt nur so lange als gelöscht, wie sein Text noch so ist wie beim Löschen. Schreibt jemand gleichzeitig darin, kommt er mit dem ganzen Text zurück. Wird das Geschriebene wieder rückgängig gemacht, gilt das Löschen wieder. Ausgeblendeter Text wird nach 90 Tagen geleert.
+  - Zeichnungsblock (`drawingnode.js`): ein Knoten je Strich. Das alte `attrs.ink` bleibt lesbar und wird nicht umgewandelt, sonst stünden Striche doppelt da. `mergeStrokes` bezieht eine Änderung auf den Stand zu Beginn der Aktion, so bleiben Striche der anderen erhalten. Die Auswahl (`Ink.jsx`) merkt sich Kennungen statt Positionen.
+  - Oberfläche (`FreeCanvas.jsx`): `useOwnPage` und `useLivePage` mit gemeinsamem `Canvas`. Rückgängig nimmt nur eigene Schritte zurück (`Y.UndoManager`).
+  - Wechselt eine Seite zwischen frei und normal, ersetzt sie den gemeinsamen Text, danach beginnt er neu. Der Server erlaubt das nur, wenn das Markdown davor alles aus dem Text enthielt. Die Nachfrage vor fremdem Code kennt jetzt alle Kästen einer freien Seite.
+  - **Im App-Test gefunden und behoben** (die ersten beiden und der vierte Punkt stecken auch in 0.61.1):
+    - Direkt nach dem Schreiben umgewandelt, hielt der Abgleich den eben selbst gesendeten Stand für eine fremde Änderung. Er nahm das Umwandeln zurück und legte eine Kopie an. Bei anderen entstand eine Kopie, obwohl alles übertragen war (`switchedClean`).
+    - Was andere während des Umwandelns schrieben, fehlte danach. `replace` rechnet jetzt nach dem Abgleich mit dem neuesten Text.
+    - Nach dem Umwandeln blieb die Seite ohne gemeinsamen Text. `openLive` unterscheidet jetzt `null` (geht nicht) und `undefined` (erst abgleichen).
+    - Kam der gemeinsame Text vor seinem Markdown an, meldete der Abgleich keine Änderung. Anzeige und Fortschritt von Punkten blieben alt.
+    - Kam ein Strich von außen zwischen andere, konnte er beim Zusammenführen verloren gehen. `writeText` gibt `updateYFragment` jetzt die Zuordnung der Knoten mit (`initProseMirrorDoc`).
+  - Unveränderte Absätze standen nach dem Zusammenführen manchmal doppelt da, z. B. bei Leerzeichen am Rand von Code (5 von 2.837 Seiten der Datenkopie, jetzt 0). `keepSame` übernimmt Blöcke mit gleichem Markdown aus dem vorhandenen Stand.
+  - Geprüft: 305 automatische Tests. In der Testversion mit einer zweiten Person: derselbe Kasten, Schreibmarken, eigenes Rückgängig, Lasso bei geänderten Strichen, Verschieben, Löschen mit Offline-Änderung, Neustart, Umwandeln direkt nach dem Schreiben, Zeichnungsblock und eine private freie Seite. Datenkopie im echten Editor: 715 von 751 freien Seiten (2.834 Kästen) und 2.838 normale Seiten sind gemeinsam bearbeitbar, ohne Verluste und ohne Fehler beim Zusammenführen. Der Rest wird wie zuvor abgelehnt.
+  - Grenzen: Bleibt von mehreren Strichen eines Zeichnungsblocks nur der letzte und radiert ihn jemand gleichzeitig weg, kann er wieder auftauchen. Wer die Seite gerade umgewandelt hat und offline ist, wartet beim Öffnen einige Sekunden und bearbeitet sie dann wie zuvor ohne gemeinsamen Text. `server/live.test.js` ist einmal als ganzer Prozess abgebrochen, ohne fehlgeschlagenen Test. Danach war das in über 40 Läufen nicht nachstellbar.
 - Offen in Stufe 4: OneNote zurückschreiben (nach Test des Lesens durch den Nutzer); Outlook-Termine in der Zeitleiste; bei Umstieg auf das neue Outlook auf Graph wechseln
 
 ## Stufe 5 – Team (Plan, abgestimmt am 2026-10-29, erweitert am 2026-11-30)
@@ -189,7 +205,7 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 
 - **Nutzerkreis:** erst das IT-Team; mehr Abteilungen später ohne Umbau
 - **Daten auf dem Server:** nur ausdrücklich geteilte Team-Notizbücher. Alles Private bleibt nur auf dem eigenen PC
-- **Bearbeiten:** gleichzeitig wie Google Docs (Cursor der anderen sichtbar) für normale Seiten, Codeblöcke und eingebettete Listen. Freie Seiten und Zeichnungen erst nacheinander („wird bearbeitet von X“), gleichzeitig später
+- **Bearbeiten:** gleichzeitig wie Google Docs (Cursor der anderen sichtbar) für normale Seiten, Codeblöcke und eingebettete Listen. Freie Seiten und Zeichnungen seit 0.62.0 auch gleichzeitig
 - **Offline:** Team-Bereiche auch offline lesen und bearbeiten. Text führt Yjs beim nächsten Kontakt automatisch zusammen (keine Konflikt-Kopien); bei LOP-Feldern gewinnt die letzte Änderung, der Verlauf zeigt wer
 - **Zuweisen:** Personenfeld = echte Kollegen aus Entra. Hinweis per Windows-Meldung von Nexora (sonst beim nächsten Start im Eingang); keine Mail, kein Teams
 - **Auswahl (2026-11-30):** nur Personen mit Zugriff auf das Notizbuch, die sich schon angemeldet haben; keine zusätzlichen Rechte in Entra. Freie Namen gehen weiter, ohne Meldung
@@ -233,7 +249,8 @@ Die neuen Nummern 52–71 werden beim Bau der passenden Stufe eingeordnet.
 5. ✓ (0.57.0, mit Schritt 3) **Bilder und Anhänge** in Team-Notizbüchern über den Server, lokal zwischengespeichert
 6. ✓ (0.59.0) **Zuweisen:** Kollegen aus Entra im Personenfeld, zugewiesene Punkte in Heute und Eingang des Kollegen, Windows-Meldung, Verlauf mit Namen
 7. ✓ (0.60.0) **Runbooks im Team:** Nachfrage mit Unterschied bei fremd geändertem Code
-8. Später: freie Seiten und Zeichnungen gleichzeitig; weitere Abteilungen
+8. ✓ (0.62.0) **Freie Seiten und Zeichnungen gleichzeitig**
+9. Später: weitere Abteilungen
 
 ### Weboberfläche (Entwurf vom 2026-11-30)
 
