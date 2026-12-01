@@ -1,9 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { bulkChanges, bulkFields, pick, takeNumber } from './bulk.js'
+import { bulkChanges, bulkFields, oneMessage, pick, takeNumber } from './bulk.js'
 import { lopConfig } from './fields.js'
 import { findHits, MAX_HITS } from './find.js'
-import { createInOrder } from './inorder.js'
+import { createInOrder, readSettled } from './inorder.js'
 import { treeKey } from './treekeys.js'
 
 const found = (parts, query) =>
@@ -98,4 +98,36 @@ test('Speichern: am selben Eintrag gewinnt immer die letzte Änderung, auch wenn
   assert.deepEqual(results.map((r) => r.status), ['fulfilled', 'rejected', 'fulfilled'])
   assert.equal(results[1].reason.message, 'voll')
   assert.equal(stored.x, 'neu')
+})
+
+test('Neu laden: wartet auf eigenes Speichern, auch wenn währenddessen etwas dazukommt, aber nicht endlos', async () => {
+  const inOrder = createInOrder()
+  let stored = 'alt'
+  const write = (value, ms) => inOrder('x', async () => {
+    await new Promise((r) => setTimeout(r, ms))
+    stored = value
+  })
+  write('neu', 20)
+  assert.equal(await readSettled(inOrder, async () => stored), 'neu')
+  // Kommt während des Lesens eine Änderung dazu, wird noch einmal gelesen
+  let reads = 0
+  const read = async () => {
+    const value = stored
+    if (++reads === 1) write('neuer', 5)
+    return value
+  }
+  assert.deepEqual([await readSettled(inOrder, read), reads], ['neuer', 2])
+  // Wird ununterbrochen gespeichert, ist nach fünf Versuchen Schluss
+  reads = 0
+  await readSettled(inOrder, async () => (reads++, write(String(reads), 0)))
+  assert.equal(reads, 5)
+  // Ein Fehler beim Speichern hält das Laden nicht auf
+  inOrder('x', async () => { throw new Error('voll') }).catch(() => {})
+  assert.ok(await readSettled(inOrder, async () => true))
+})
+
+test('Regeln beim gemeinsamen Ändern: höchstens eine Windows-Meldung', () => {
+  assert.equal(oneMessage([]), null)
+  assert.deepEqual(oneMessage([['Liste', 'Text']]), ['Liste', 'Text'])
+  assert.deepEqual(oneMessage(Array(50).fill(['Liste', 'Text'])), ['Nexora', '50 Meldungen durch Regeln. Einzelheiten stehen im Verlauf der Punkte.'])
 })

@@ -3,7 +3,8 @@ import { emit } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { commentTrace, taskCount, today } from './fields.js'
 import { searchText } from './free.js'
-import { createInOrder } from './inorder.js'
+import { createInOrder, readSettled } from './inorder.js'
+import { encode, nodeSets } from './nodewrite.js'
 import { norm } from './searchquery.js'
 
 let conn
@@ -17,7 +18,6 @@ const wrote = () => dispatchEvent(new Event('nexora-changed'))
 // Nur diese Spalten dürfen über update() geschrieben werden
 const FIELDS = new Set(['title', 'icon', 'color', 'cover', 'locked', 'template', 'body', 'props', 'config', 'favorite', 'parent_id', 'sort', 'deleted_at', 'area', 'plain'])
 const JSON_FIELDS = new Set(['props', 'config'])
-const encode = (k, v) => (JSON_FIELDS.has(k) && v != null ? JSON.stringify(v) : v)
 
 function parse(row) {
   for (const k of JSON_FIELDS) {
@@ -83,22 +83,27 @@ export async function create(kind, parentId, title = '', extra = {}) {
 
 // Änderungen am selben Eintrag in der Reihenfolge der Aufrufe speichern, sonst kann die ältere zuletzt ankommen
 const inOrder = createInOrder()
-export const update = (id, fields) => inOrder(id, () => writeNode(id, fields))
+// base: der Eintrag, wie er vor der Änderung war. Damit werden von props und config nur geänderte Felder geschrieben (nodewrite.js)
+export const update = (id, fields, base) => inOrder(id, () => writeNode(id, fields, base))
+// Wie allNodes(), aber mit allem, was dieses Fenster gerade noch speichert
+export const freshNodes = () => readSettled(inOrder, allNodes)
 
-async function writeNode(id, fields) {
+async function writeNode(id, fields, base) {
   // Suchfassung ohne Striche gleich mitschreiben (Migration 011)
   if ('body' in fields) fields = { ...fields, plain: searchText(fields.body) }
   const keys = Object.keys(fields).filter((k) => FIELDS.has(k))
   if (!keys.length) return
-  const sets = keys.map((k, i) => `${k} = $${i + 1}`).join(', ')
+  const { sets, args, at } = nodeSets(Object.fromEntries(keys.map((k) => [k, fields[k]])), base)
+  if (!sets.length) return
   const c = await db()
-  const self = `$${keys.length + 2}`
+  const time = `$${args.push(now())}`
+  const self = `$${args.push(id)}`
   // Reihenfolge der Notizbücher ist eigene Sache: dann zählt erst, was über dem Eintrag steht
   const place = keys.every((k) => OWN.has(k) || k === 'sort' || (k === 'parent_id' && !fields.parent_id))
-  const guard = (keys.every((k) => OWN.has(k)) ? '' : ` AND NOT ${READ_ONLY(place ? `(SELECT parent_id FROM nodes WHERE id = ${self})` : self)}`) + (fields.parent_id ? ` AND NOT ${READ_ONLY(`$${keys.indexOf('parent_id') + 1}`)}` : '')
+  const guard = (keys.every((k) => OWN.has(k)) ? '' : ` AND NOT ${READ_ONLY(place ? `(SELECT parent_id FROM nodes WHERE id = ${self})` : self)}`) + (fields.parent_id ? ` AND NOT ${READ_ONLY(at.parent_id)}` : '')
   const { rowsAffected } = await c.execute(
-    `UPDATE nodes SET ${sets}, updated_at = $${keys.length + 1} WHERE id = ${self}${guard}`,
-    [...keys.map((k) => encode(k, fields[k])), now(), id],
+    `UPDATE nodes SET ${sets.join(', ')}, updated_at = ${time} WHERE id = ${self}${guard}`,
+    args,
   )
   if (!rowsAffected) await denyReadOnly(c, id, fields.parent_id)
   wrote()

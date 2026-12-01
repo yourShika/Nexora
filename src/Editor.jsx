@@ -253,32 +253,35 @@ export default function Editor({ markdown, live, onChange, onReady, editable = t
   const app = useApp()
   const wrapper = useRef(null)
   const all = useMemo(() => (live ? liveExtensions(live) : extensions), [live])
+  // Nur einmal erzeugen: sonst hält TipTap die Einstellungen bei jedem Zeichnen für geändert und gibt sie jedem Editor neu.
+  // Mit gemeinsamem Text ist das je Editor eine Transaktion, die wieder alle Editoren weckt (freie Seiten mit vielen Kästen)
+  const editorProps = useMemo(() => ({
+    attributes: { spellcheck: 'false' }, // die Prüfung kommt aus writing.js, nicht vom WebView
+    handlePaste: (view, event) => {
+      if (insertFiles(view, pastedFiles(event.clipboardData), null, setError)) return true
+      if (bypass.current) return false
+      const text = event.clipboardData?.getData('text/plain') ?? ''
+      const spans = secretSpans(text)
+      if (!spans.length) return false
+      setSecret({ view, text, spans })
+      return true
+    },
+    handleClick: (view, pos, event) => {
+      if (!(event.ctrlKey || event.metaKey)) return false
+      const link = adminLinkAt(view, pos)
+      if (!link) return false
+      invoke('open_admin_link', { target: link.target }).catch((e) => setError(String(e)))
+      return true
+    },
+    handleDrop: (view, event, _slice, moved) =>
+      !moved && insertFiles(view, [...(event.dataTransfer?.files ?? [])], view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos, setError),
+  }), [])
   const editor = useEditor({
     extensions: all,
     ...(!live && { content: markdown, contentType: 'markdown' }),
     // Mit gemeinsamem Text ohne Markdown: bei jeder Taste die ganze Seite umzuwandeln bremst, er liefert es beim Speichern
     onUpdate: ({ editor, transaction }) => change.current?.(live ? null : editor.getMarkdown(), transaction.docChanged && !isChangeOrigin(transaction)), // ohne onChange: nur lesen (Lesemodus)
-    editorProps: {
-      attributes: { spellcheck: 'false' }, // die Prüfung kommt aus writing.js, nicht vom WebView
-      handlePaste: (view, event) => {
-        if (insertFiles(view, pastedFiles(event.clipboardData), null, setError)) return true
-        if (bypass.current) return false
-        const text = event.clipboardData?.getData('text/plain') ?? ''
-        const spans = secretSpans(text)
-        if (!spans.length) return false
-        setSecret({ view, text, spans })
-        return true
-      },
-      handleClick: (view, pos, event) => {
-        if (!(event.ctrlKey || event.metaKey)) return false
-        const link = adminLinkAt(view, pos)
-        if (!link) return false
-        invoke('open_admin_link', { target: link.target }).catch((e) => setError(String(e)))
-        return true
-      },
-      handleDrop: (view, event, _slice, moved) =>
-        !moved && insertFiles(view, [...(event.dataTransfer?.files ?? [])], view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos, setError),
-    },
+    editorProps,
   })
 
   useEffect(() => {

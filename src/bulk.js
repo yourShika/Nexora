@@ -25,3 +25,7 @@ export function takeNumber(taken, listId, nextNr) {
   taken.set(listId, nr + 1)
   return nr
 }
+
+// Windows-Meldungen durch Regeln beim gemeinsamen Ändern, je [Titel, Text]: eine wie immer, mehrere als eine
+export const oneMessage = (list) =>
+  list.length < 2 ? list[0] ?? null : ['Nexora', `${list.length} Meldungen durch Regeln. Einzelheiten stehen im Verlauf der Punkte.`]

@@ -64,7 +64,7 @@ import { syncVault } from './obsidian.js'
 import ShareDialog from './Share.jsx'
 import { membersOf, refreshMembers, team as teamServer, useAssigned, useMembers, useTeam } from './team.js'
 import ErrorBoundary from './ErrorBoundary.jsx'
-import { takeNumber } from './bulk.js'
+import { oneMessage, takeNumber } from './bulk.js'
 import { NoticesDialog, ShortcutsDialog } from './InfoDialogs.jsx'
 import { note } from './errorlog.js'
 import { sendErrors } from './errorsend.js'
@@ -553,7 +553,7 @@ export default function App() {
   const [comments, setComments] = useState(() => new Map())
   const [commentLook, setCommentLook] = useState(COMMENT_DEFAULTS)
   const refreshComments = useCallback(() => db.commentSummary().then(setComments).catch(() => {}), [])
-  const reload = useCallback(() => (refreshComments(), db.allNodes().then(setNodes).catch((e) => setError(`Datenbank nicht erreichbar: ${e}`))), [refreshComments])
+  const reload = useCallback(() => (refreshComments(), db.freshNodes().then(setNodes).catch((e) => setError(`Datenbank nicht erreichbar: ${e}`))), [refreshComments])
 
   useEffect(() => {
     db.getSetting('personen').then((p) => p && setPeopleSaved(JSON.parse(p))).catch(() => {})
@@ -780,7 +780,8 @@ export default function App() {
   const dbOf = (row) => tree.alive.get(row.parent_id) ?? null
   // Schon vergebene Nummern, bis der neue Stand der Listen da ist (takeNumber); offene Gruppe von saveMany
   const numbers = useRef(new Map())
-  useEffect(() => numbers.current.clear(), [nodes])
+  const saved = useRef(new Map())
+  useEffect(() => (numbers.current.clear(), saved.current.clear()), [nodes])
   const group = useRef(null)
 
   // Team-Notizbuch, in dem der Eintrag liegt
@@ -942,7 +943,12 @@ export default function App() {
       }
     }
     patch(id, { ...fields, updated_at: new Date().toISOString() })
-    db.update(id, fields).catch(fail)
+    // Stand davor samt eigener Änderungen, die noch nicht in der Ansicht sind: sonst fiele A → B → A kurz
+    // hintereinander als „nichts geändert“ weg, und B bliebe gespeichert
+    const base = node && { ...node, ...saved.current.get(id) }
+    saved.current.set(id, { ...saved.current.get(id), ...fields })
+    // Nicht gespeichert: zeigen, was wirklich gilt. Sonst zählte derselbe Wert beim nächsten Versuch als unverändert
+    db.update(id, fields, base).catch((e) => (fail(e), reload()))
   }
 
   const ruleContext = () => ({ now: new Date(), me: profile.name })
@@ -1068,8 +1074,8 @@ export default function App() {
       group.current = null
     }
     // Eine Windows-Meldung für alle, statt eine je Punkt
-    if (g.messages.length === 1) message(...g.messages[0]).catch(() => {})
-    else if (g.messages.length) message('Nexora', `${g.messages.length} Meldungen durch Regeln. Einzelheiten stehen im Verlauf der Punkte.`).catch(() => {})
+    const say = oneMessage(g.messages)
+    if (say) message(...say).catch(() => {})
     if (done) setNotice({ text: `${label}.${made ? ` ${made === 1 ? 'Ein nächster Termin' : `${made} nächste Termine`} angelegt.` : ''}`, label: 'Rückgängig', run: () => undoKeys.current.undo() })
     return done
   }
@@ -1382,7 +1388,8 @@ export default function App() {
       const obsidian = { root, files: {}, assets: {} }
       if (id) {
         if ((await invoke('list_folder', { root })).length) return setError('Bitte einen leeren Ordner wählen: Nexora schreibt das Notizbuch hinein und überschreibt nichts.')
-        await db.update(id, { config: { ...all.find((n) => n.id === id).config, obsidian } })
+        const before = all.find((n) => n.id === id)
+        await db.update(id, { config: { ...before.config, obsidian } }, before)
       } else id = (await db.create('notebook', null, root.split(/[\\/]/).pop() || 'Obsidian', { config: { obsidian }, area: areaValue })).id
       setNotice('Obsidian-Ordner wird verbunden …')
       const r = await queueVault(() => syncVault(id, vaultApi(new Set())))
@@ -1645,7 +1652,7 @@ export default function App() {
       const all = await db.allNodes()
       const nb = all.find((n) => n.id === id)
       if (!oneNoteLink(nb)) return
-      await db.update(id, { config: { ...nb.config, onenote: { ...oneNoteLink(nb), write: on } } })
+      await db.update(id, { config: { ...nb.config, onenote: { ...oneNoteLink(nb), write: on } } }, nb)
       const byId = new Map(all.map((n) => [n.id, n]))
       const below = (n) => {
         for (let p = byId.get(n.parent_id); p; p = byId.get(p.parent_id)) if (p.id === id) return true

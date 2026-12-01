@@ -5,6 +5,7 @@ import Editor from './Editor.jsx'
 import { parseBoxes, parseInk, serializeBoxes } from './free.js'
 import { inkExtent } from './ink.js'
 import { InkOverlay, InkToolbar, useInk, useStrokes } from './Ink.jsx'
+import { createBoxCarets } from './boxcarets.js'
 import { addBox, boxText, changeBoxes, changeInk, cleanBoxes, hideBox, isBlank, listBoxes, listInk } from './teamfree.js'
 
 const TOP = 20 // Platz für die Ziehleiste über dem obersten Kasten
@@ -100,6 +101,7 @@ function useLivePage(live, onType) {
     open: new Set(), // hier offen: bleibt sichtbar, auch leer oder gerade von jemand anderem gelöscht
     moving: null, // Kästen während des Ziehens: Kennung → { x, y, w }
     editors: new Map(), // Kennung → unveränderliche Angaben, sonst baut sich der Editor neu auf
+    carets: createBoxCarets(doc, live.awareness), // weckt bei einer Schreibmarke nur ihren Kasten
     ink: null, // null: neu lesen
     cleaned: false,
   }
@@ -183,7 +185,10 @@ function useLivePage(live, onType) {
     setInk: (next, base) => change(() => doc.transact(() => changeInk(doc, base, next), my.origin)),
     history: { begin: () => undo.current?.stopCapturing(), undo: () => !!change(() => undo.current?.undo()) },
     editor(b) {
-      if (!my.editors.has(b.id)) my.editors.set(b.id, { doc, awareness: live.awareness, text: boxText(doc, b.id) })
+      if (!my.editors.has(b.id)) {
+        const text = boxText(doc, b.id)
+        my.editors.set(b.id, { doc, awareness: my.carets(text), text })
+      }
       return { live: my.editors.get(b.id), onChange: (_, mine) => mine && (onType(), live.typed()) }
     },
   }

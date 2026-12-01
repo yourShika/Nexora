@@ -38,6 +38,7 @@ export default function FindBar({ root, focus, initial, onClose }) {
   const [active, setActive] = useState(0)
   const input = useRef(null)
   const back = useRef(null) // dorthin geht der Cursor beim Schließen zurück
+  const marked = useRef(null) // der aktive Treffer; der Browser verschiebt ihn bei Änderungen am Text mit
   const jump = useRef(true) // nur nach eigener Eingabe rollen, nicht wenn andere schreiben
 
   useEffect(() => {
@@ -47,7 +48,8 @@ export default function FindBar({ root, focus, initial, onClose }) {
   }, [focus])
 
   useEffect(() => {
-    const run = () => {
+    // keep: gleiche Suche nach einer Änderung am Text. Dann zählt die Stelle, nicht die wievielte sie war
+    const run = (keep) => {
       const parts = textParts(root.current)
       const next = findHits(parts, q).map(({ from, to }) => {
         const range = new Range()
@@ -55,19 +57,22 @@ export default function FindBar({ root, focus, initial, onClose }) {
         range.setEnd(parts[to[0]].node, to[1])
         return range
       })
+      const old = keep && marked.current?.startContainer.isConnected ? marked.current : null
+      const at = old ? next.findIndex((r) => r.compareBoundaryPoints(Range.START_TO_START, old) >= 0) : 0
       setHits(next)
-      setActive((a) => Math.min(a, Math.max(0, next.length - 1)))
+      setActive(at < 0 ? Math.max(0, next.length - 1) : at)
     }
-    run()
+    run(false)
     // Während jemand schreibt, neu suchen
     let timer
-    const watch = new MutationObserver(() => (clearTimeout(timer), (timer = setTimeout(run, 200))))
+    const watch = new MutationObserver(() => (clearTimeout(timer), (timer = setTimeout(() => run(true), 200))))
     watch.observe(root.current, { subtree: true, childList: true, characterData: true })
     return () => (watch.disconnect(), clearTimeout(timer))
   }, [q, root])
 
   useEffect(() => {
     CSS.highlights.set(ALL, new Highlight(...hits))
+    marked.current = hits[active] ?? null
     const on = new Highlight(...(hits[active] ? [hits[active]] : []))
     on.priority = 1
     CSS.highlights.set(ACTIVE, on)

@@ -2,6 +2,17 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.65.1',
+    date: '2026-12-01',
+    title: 'Fehlerbehebungen',
+    items: [
+      '**Große freie Seiten im Team, behoben:** Auf Seiten mit sehr vielen Kästen stockte das Schreiben stark, vor allem wenn andere mitschrieben. Jetzt läuft es dort flüssig.',
+      '**Mehrere Fenster, behoben:** Ein Fenster mit älterem Stand konnte Felder zurücksetzen, die inzwischen in einem anderen Fenster, über MCP oder durch den Abgleich geändert wurden. Nexora speichert jetzt nur noch die Felder, die du wirklich geändert hast. Ändern zwei dasselbe Feld, gilt weiter die spätere Änderung.',
+      '**Suchen auf der Seite, behoben:** Schreiben andere mit, bleibt der markierte Treffer an seiner Stelle im Text und springt nicht mehr weiter.',
+      '**Wenn Speichern fehlschlägt:** Nach der Fehlermeldung lädt Nexora den gespeicherten Stand neu. So siehst du nicht länger einen Wert, der gar nicht gespeichert ist.',
+    ],
+  },
+  {
     version: '0.65.0',
     date: '2026-12-01',
     title: 'Schneller arbeiten',
