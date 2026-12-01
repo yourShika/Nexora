@@ -84,6 +84,14 @@ test('Fetter und kursiver Code bleibt, Leerzeichen im Codeblock auch', async () 
   }
 })
 
+test('Gleiches Markdown, anderer Baustein: ein unbeteiligter Absatz steht nach dem Zusammenführen nicht doppelt da', async () => {
+  // Der Editor zieht Leerzeichen aus dem Code heraus. Neu gelesen sieht der Absatz deshalb anders aus als im ersten Stand
+  for (const base of ['Taste ` (9)` und ` - Punkt` drücken.', '- eins\n- Taste ` (9)` und ` - Punkt` drücken.\n- drei']) {
+    const body = texts.body((await texts.seed(base)).state)
+    assert.equal(await both(base, `Anna\n\n${body}`, `${body}\n\nBen`), `Anna\n\n${body}\n\nBen`)
+  }
+})
+
 test('Was der Editor nicht versteht, wird abgelehnt statt verändert', async () => {
   const { schema } = codec
   const strange = (json) => createTexts({ schema, parse: () => json, serialize: (j) => JSON.stringify(j) })

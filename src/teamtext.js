@@ -9,8 +9,7 @@ import * as Y from 'yjs'
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap'
 import { Fragment, Mark, Node } from '@tiptap/pm/model'
 import { diffLines } from './diff.js'
-import { strokesOf } from './drawingnode.js'
-import { drawingLine, isFree, searchText } from './free.js'
+import { isFree, searchText } from './free.js'
 import { codeBlocks } from './runner.js'
 import { cleanBoxes, isFreeDoc, normalFree, readFree, startFree, writeFree } from './teamfree.js'
 
@@ -53,16 +52,23 @@ function lift(node) {
   return out
 }
 
-// Unveränderte Zeichnungen aus dem vorhandenen Stand übernehmen. Ihr Altbestand (siehe drawingnode.js) würde sonst
-// umgewandelt, und machen das zwei PCs gleichzeitig, stünden die Striche doppelt da
-function keepDrawings(node, old) {
+// Blöcke mit gleichem Markdown aus dem vorhandenen Stand übernehmen, auch wenn sie neu gelesen anders aufgebaut sind: Leerzeichen
+// am Rand von Code, Altbestand einer Zeichnung (siehe drawingnode.js). Sonst würden sie neu geschrieben, und machen das zwei PCs
+// gleichzeitig, stünden sie doppelt da
+function keepSame(node, old, markdown) {
+  const block = (n) => n.isTextblock || n.type.name === 'drawing'
+  const id = (n) => JSON.stringify(n.toJSON())
+  const key = (n) => `${n.type.name} ${markdown(n)}`
+  const blocks = (tree) => {
+    const out = new Map()
+    tree.descendants((n) => (block(n) ? (out.set(id(n), n), false) : true))
+    return out
+  }
+  const [now, next] = [blocks(old), blocks(node)]
   const known = new Map()
-  const key = (n) => drawingLine({ h: n.attrs.h, ink: strokesOf(n) })
-  old.descendants((n) => {
-    if (n.type.name === 'drawing' && n.attrs.ink.length) known.set(key(n), n)
-  })
+  for (const [i, n] of now) if (!next.has(i)) known.set(key(n), n)
   if (!known.size) return node
-  const swap = (n) => (n.type.name === 'drawing' ? known.get(key(n)) ?? n : n.isLeaf || n.isTextblock ? n : n.copy(Fragment.from(kids(n).map(swap))))
+  const swap = (n) => (block(n) ? (now.has(id(n)) ? n : known.get(key(n)) ?? n) : n.isLeaf ? n : n.copy(Fragment.from(kids(n).map(swap))))
   return swap(node)
 }
 
@@ -136,7 +142,8 @@ export function createTexts(codec) {
     const plain = toNode(md)
     const put = (node) => updateYFragment(text.doc, text, node, { mapping: new Map(), isOMark: new Map() })
     if (text.length) {
-      const target = keepDrawings(plain, root(text))
+      const kept = keepSame(plain, root(text), (n) => serialize({ type: 'doc', content: [n.toJSON()] }))
+      const target = serialize(kept.toJSON()) === serialize(plain.toJSON()) ? kept : plain
       for (const stage of stages(root(text), target)) put(stage)
       put(target)
     } else put(plain)
