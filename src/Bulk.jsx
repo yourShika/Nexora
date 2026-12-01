@@ -1,20 +1,31 @@
-// Leiste über der Tabelle, sobald Punkte ausgewählt sind: ein Feld für alle ändern oder alle in den Papierkorb
+// Leiste über Tabelle und Board, sobald Punkte ausgewählt sind: ein Feld für alle ändern oder alle in den Papierkorb
 import { useState } from 'react'
 import { Trash, X } from '@phosphor-icons/react'
-import { bulkChanges, bulkFields } from './bulk.js'
+import { bulkChanges, bulkFields, bulkLabel, hasMany, MODES } from './bulk.js'
+import { typedValue } from './fields.js'
 import { FieldEditor } from './Props.jsx'
 import Select from './Select.jsx'
 
+const TYPED = ['text', 'number', 'link']
 const points = (n) => (n === 1 ? '1 Punkt' : `${n} Punkte`)
 
 export default function BulkBar({ db, rows, fields, onMany, onClear, addOption }) {
   const choice = bulkFields(fields)
   const [id, setId] = useState(choice[0]?.id)
   const [value, setValue] = useState(null)
+  const [text, setText] = useState('')
+  const [mode, setMode] = useState('add')
   const [busy, setBusy] = useState(false)
   const field = choice.find((f) => f.id === id) ?? choice[0]
-  const empty = value == null || (Array.isArray(value) && !value.length)
-  const changes = field ? bulkChanges(rows, field, empty ? null : value) : []
+  // Getipptes gilt sofort und nicht erst beim Verlassen des Felds: sonst stünde am Knopf noch „leeren“
+  const typed = field && TYPED.includes(field.type)
+  const next = typed ? typedValue(field, text) : value
+  const invalid = typed && next === undefined
+  const many = field && hasMany(field)
+  const empty = field?.type !== 'checkbox' && (next == null || (Array.isArray(next) && !next.length))
+  const clears = empty && !invalid && field?.type !== 'status' && (!many || mode === 'set')
+  const changes = field && !invalid ? bulkChanges(rows, field, empty ? null : next, many ? mode : 'set') : []
+  const choose = (next) => (setId(next), setValue(null), setText(''), setMode('add'))
 
   async function run(list, label) {
     setBusy(true)
@@ -28,19 +39,38 @@ export default function BulkBar({ db, rows, fields, onMany, onClear, addOption }
       <span role="status" className="font-medium">{points(rows.length)} ausgewählt</span>
       {field && (
         <>
-          <Select value={field.id} onChange={(e) => (setId(e.target.value), setValue(null))} aria-label="Feld" className="rounded-md border border-line bg-raised px-2 py-1">
+          <Select value={field.id} onChange={(e) => choose(e.target.value)} aria-label="Feld" className="rounded-md border border-line bg-raised px-2 py-1">
             {choice.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
           </Select>
-          <span className="min-w-32 rounded-md border border-line bg-raised">
-            <FieldEditor key={field.id} field={field} value={value} db={db} onChange={setValue} onAddOption={(name) => addOption(field.id, name)} />
-          </span>
+          {many && (
+            <Select value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Werte ergänzen, entfernen oder ersetzen" className="rounded-md border border-line bg-raised px-2 py-1">
+              {Object.entries(MODES).map(([m, label]) => <option key={m} value={m}>{label}</option>)}
+            </Select>
+          )}
+          {typed ? (
+            <input
+              value={text}
+              aria-label={field.name}
+              aria-invalid={invalid}
+              title={invalid ? 'Keine gültige Zahl' : undefined}
+              inputMode={field.type === 'number' ? 'decimal' : undefined}
+              placeholder="Neuer Wert"
+              onChange={(e) => setText(e.target.value)}
+              className={`w-40 rounded-md border bg-raised px-2 py-1 outline-none placeholder:text-faint focus:border-accent ${invalid ? 'border-danger' : 'border-line'}`}
+            />
+          ) : (
+            <span className="min-w-32 rounded-md border border-line bg-raised">
+              <FieldEditor key={field.id} field={field} value={value} db={db} onChange={setValue} onAddOption={mode === 'remove' ? undefined : (name) => addOption(field.id, name)} />
+            </span>
+          )}
+          {invalid && <span className="text-danger">Keine gültige Zahl</span>}
           <button
             // Ein Punkt ohne Status wäre in Kanban und bei „Erledigte ausblenden“ nicht richtig einzuordnen
-            disabled={busy || !changes.length || (empty && field.type === 'status')}
-            onClick={() => run(changes, `${field.name} bei ${changes.length === 1 ? '1 Punkt' : `${changes.length} Punkten`} geändert`)}
+            disabled={busy || !changes.length || (empty && !clears)}
+            onClick={() => run(changes, bulkLabel(field, changes))}
             className="rounded-md bg-accent px-3 py-1 font-medium text-white disabled:opacity-50 dark:text-bg"
           >
-            {busy ? 'Wird geändert …' : empty && field.type !== 'status' ? `${field.name} leeren` : 'Übernehmen'}
+            {busy ? 'Wird geändert …' : clears ? `${field.name} leeren` : 'Übernehmen'}
           </button>
         </>
       )}

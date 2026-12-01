@@ -1,14 +1,39 @@
 // Mehrere Punkte einer Liste zusammen ändern, ohne Oberfläche (die liegt in Bulk.jsx)
 import { statusField } from './fields.js'
+import { personsOf } from './people.js'
 
-// Diese Felder lassen sich gemeinsam ändern
-export const bulkFields = (fields) => [statusField(fields), fields.find((f) => f.id === 'person' && f.type === 'person'), fields.find((f) => f.id === 'due' && f.type === 'date')].filter(Boolean)
+// Diese Felder lassen sich gemeinsam ändern, der Status zuerst. Nummer und Abhängigkeiten gehören zu einem einzelnen
+// Punkt, mit Abhängigkeiten könnten sich die Punkte sonst gegenseitig blockieren
+export const bulkFields = (fields) => {
+  const status = statusField(fields)
+  return [...(status ? [status] : []), ...fields.filter((f) => f !== status && !['nr', 'deps'].includes(f.type))]
+}
 
-const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
+// Mehrere Werte je Punkt: ergänzen, entfernen oder ersetzen
+export const hasMany = (field) => ['multi', 'person'].includes(field.type)
+export const MODES = { add: 'Ergänzen', remove: 'Entfernen', set: 'Ersetzen' }
+
+// Neuer Wert eines Punkts. Namen gelten unabhängig von Groß und Klein als gleich
+function combine(field, old, value, mode) {
+  if (field.type === 'checkbox') return !!value
+  if (mode === 'set' || !hasMany(field)) return value ?? null
+  const [have, wanted] = [personsOf(old), personsOf(value)]
+  const key = (v) => (field.type === 'person' ? v.trim().toLowerCase() : v)
+  const known = new Set((mode === 'add' ? have : wanted).map(key))
+  const next = mode === 'add' ? [...have, ...wanted.filter((v) => !known.has(key(v)))] : have.filter((v) => !known.has(key(v)))
+  // Nichts geändert: den Wert so lassen, wie er gespeichert ist (ein Name auch ohne Liste)
+  return next.length === have.length ? old : next.length ? next : null
+}
+
+const same = (a, b, field) => (field.type === 'checkbox' ? !a === !b : JSON.stringify(a ?? null) === JSON.stringify(b ?? null))
 
 // Nur Punkte, bei denen sich wirklich etwas ändert: sonst entstehen leere Einträge im Verlauf und beim Abgleich
-export const bulkChanges = (rows, field, value) =>
-  rows.filter((r) => !same(r.props?.[field.id], value)).map((r) => ({ id: r.id, fields: { props: { ...r.props, [field.id]: value ?? null } } }))
+export const bulkChanges = (rows, field, value, mode = 'set') =>
+  rows.map((r) => [r, combine(field, r.props?.[field.id], value, mode)])
+    .filter(([r, next]) => !same(r.props?.[field.id], next, field))
+    .map(([r, next]) => ({ id: r.id, fields: { props: { ...r.props, [field.id]: next ?? null } } }))
+
+export const bulkLabel = (field, changes) => `${field.name} bei ${changes.length === 1 ? '1 Punkt' : `${changes.length} Punkten`} geändert`
 
 // Kästchen angeklickt. order: sichtbare Punkte von oben nach unten; last: zuletzt angeklickt, range: mit Umschalt
 export function pick(selected, order, id, { last, range } = {}) {

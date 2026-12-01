@@ -4,7 +4,7 @@ import { Chip, FieldEditor, FieldValue } from './Props.jsx'
 import { CommentCount, LastComment, Progress, QuickAdd, RowItem } from './Rows.jsx'
 import { ConfirmButton } from './Overview.jsx'
 import BulkBar from './Bulk.jsx'
-import { pick } from './bulk.js'
+import { bulkChanges, bulkLabel, pick } from './bulk.js'
 import { useApp } from './ctx.js'
 import RulesPanel from './Rules.jsx'
 import { Cover, IconRow } from './PageHead.jsx'
@@ -69,6 +69,39 @@ function useRowDrag(rows, onRow, enabled) {
     mark: (row) => (over?.id !== row.id ? '' : over.zone === 'before' ? 'shadow-[inset_0_2px_0_var(--accent)]' : 'shadow-[inset_0_-2px_0_var(--accent)]'),
   }
 }
+
+// Auswahl zum gemeinsamen Ändern in Tabelle und Board, nicht in Listen nur zum Lesen. Was nicht mehr zu sehen ist
+// (gefiltert, gelöscht, erledigt), zählt nie mit: sonst würde etwas Unsichtbares geändert
+function useMarks(db, rows) {
+  const canPick = useApp()?.team?.of(db.id)?.level !== 'read'
+  const [marked, setMarked] = useState(new Set())
+  const lastPick = useRef(null)
+  const picked = canPick ? rows.filter((r) => marked.has(r.id)) : []
+  useEffect(() => {
+    if (picked.length !== marked.size) setMarked(new Set(picked.map((r) => r.id)))
+  }, [rows, canPick])
+  return {
+    canPick, picked, marked,
+    clear: () => setMarked(new Set()),
+    all: () => setMarked(new Set(picked.length === rows.length ? [] : rows.map((r) => r.id))),
+    // order: Reihenfolge für Umschalt, im Board die eigene Spalte
+    toggle(id, range, order = rows) {
+      const last = lastPick.current // vorher merken: React ruft die Funktion in setMarked erst später auf
+      lastPick.current = id
+      setMarked((m) => pick(m, order.map((r) => r.id), id, { last, range }))
+    },
+  }
+}
+// Zeigt sich beim Daraufzeigen und per Tastatur, mit Auswahl immer. Braucht „group“ an der Zeile oder Karte
+const MarkBox = ({ row, marks, order, className }) => (
+  <input
+    type="checkbox" aria-label={`${row.title || 'Ohne Titel'} auswählen`} title="Auswählen, mit Umschalt den ganzen Bereich"
+    checked={marks.marked.has(row.id)} onChange={(e) => marks.toggle(row.id, e.nativeEvent.shiftKey, order)}
+    onClick={(e) => e.stopPropagation()} // die Karte würde den Punkt öffnen
+    className={`size-4 shrink-0 accent-[var(--accent)] ${marks.picked.length ? '' : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100'} ${className}`}
+  />
+)
+
 const VIEWS = [
   { id: 'table', label: 'Tabelle', icon: Table },
   { id: 'list', label: 'Liste', icon: ListBullets },
@@ -184,7 +217,7 @@ export default function DatabaseView({ db, rows, onOpen, onAdd, onRow, onMany, o
           {config.view === 'list' && <ListView db={db} rows={visible} fields={fields} onOpen={onOpen} onToggle={toggle} drag={!sorts.length} onRow={onRow} />}
           {config.view === 'kanban' && (
             hasStatus
-              ? <KanbanView db={db} rows={visible} fields={fields} onOpen={onOpen} onRow={onRow} />
+              ? <KanbanView db={db} rows={visible} fields={fields} onOpen={onOpen} onRow={onRow} onMany={onMany} addOption={addOption} />
               : <p className="text-muted">Kanban braucht ein Feld vom Typ Status. Lege es unter „Felder“ an.</p>
           )}
           {config.view === 'calendar' && (
@@ -246,21 +279,8 @@ function SortMenu({ x, y, fields, sorts, onSorts, onClose }) {
 }
 
 function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onFields, onOpen, onRow, onMany, addOption }) {
-  // Auswahl zum gemeinsamen Ändern, nicht in Listen nur zum Lesen. Was nicht mehr zu sehen ist (gefiltert, gelöscht,
-  // erledigt), zählt nie mit: sonst würde etwas Unsichtbares geändert
-  const canPick = useApp()?.team?.of(db.id)?.level !== 'read'
-  const [marked, setMarked] = useState(new Set())
-  const lastPick = useRef(null)
-  const picked = canPick ? rows.filter((r) => marked.has(r.id)) : []
-  useEffect(() => {
-    if (picked.length !== marked.size) setMarked(new Set(picked.map((r) => r.id)))
-  }, [rows, canPick])
-  const toggleAll = () => setMarked(new Set(picked.length === rows.length ? [] : rows.map((r) => r.id)))
-  const toggleOne = (id, range) => {
-    const last = lastPick.current // vorher merken: React ruft die Funktion in setMarked erst später auf
-    lastPick.current = id
-    setMarked((m) => pick(m, rows.map((r) => r.id), id, { last, range }))
-  }
+  const marks = useMarks(db, rows)
+  const { canPick, picked } = marks
   const cols = [...fields.filter((f) => f.type === 'nr'), TITLE, ...fields.filter((f) => f.type !== 'nr')]
   // Sortieren im Kopf: Klick nur nach dieser Spalte, Umschalt+Klick als weitere Ebene, Rechtsklick öffnet ein Menü
   const [headMenu, setHeadMenu] = useState(null) // { x, y, id }
@@ -305,7 +325,7 @@ function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onField
 
   return (
     <div className="overflow-x-auto">
-      {picked.length > 0 && <BulkBar db={db} rows={picked} fields={fields} onMany={onMany} onClear={() => setMarked(new Set())} addOption={addOption} />}
+      {picked.length > 0 && <BulkBar db={db} rows={picked} fields={fields} onMany={onMany} onClear={marks.clear} addOption={addOption} />}
       <table className="table-fixed border-collapse" style={{ width: total, minWidth: '100%' }}>
         <colgroup>
           <col style={{ width: first }} />
@@ -318,7 +338,7 @@ function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onField
                 <input
                   type="checkbox" aria-label="Alle sichtbaren Punkte auswählen" title="Alle sichtbaren Punkte auswählen"
                   checked={picked.length === rows.length} ref={(el) => el && (el.indeterminate = picked.length > 0 && picked.length < rows.length)}
-                  onChange={toggleAll} className="mr-1.5 size-4 align-middle accent-[var(--accent)]"
+                  onChange={marks.all} className="mr-1.5 size-4 align-middle accent-[var(--accent)]"
                 />
               )}
             </th>
@@ -380,13 +400,7 @@ function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onField
                     <DotsSixVertical size={16} weight="bold" />
                   </span>
                 )}
-                {canPick && (
-                  <input
-                    type="checkbox" aria-label={`${r.title || 'Ohne Titel'} auswählen`} title="Auswählen, mit Umschalt den ganzen Bereich"
-                    checked={marked.has(r.id)} onChange={(e) => toggleOne(r.id, e.nativeEvent.shiftKey)}
-                    className={`ml-1 mr-1.5 size-4 shrink-0 accent-[var(--accent)] ${picked.length ? '' : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100'}`}
-                  />
-                )}
+                {canPick && <MarkBox row={r} marks={marks} className="ml-1 mr-1.5" />}
                 </span>
               </td>
               {cols.map((c) => (
@@ -486,13 +500,35 @@ function ListView({ db, rows, fields, onOpen, onToggle, drag: canDrag, onRow }) 
   ))
 }
 
-function KanbanView({ db, rows, fields, onOpen, onRow }) {
+function KanbanView({ db, rows, fields, onOpen, onRow, onMany, addOption }) {
   const sf = statusField(fields)
   const [over, setOver] = useState(null)
   const cards = fields.filter((f) => ['date', 'select', 'person', 'multi'].includes(f.type) && f.id !== 'followup')
   const columns = sf.options.map((o, i) => ({ o, items: rows.filter((r) => (r.props?.[sf.id] ?? (i === 0 ? o.id : null)) === o.id) }))
+  const marks = useMarks(db, columns.flatMap((c) => c.items)) // nur, was in einer Spalte zu sehen ist
+
+  function startDrag(e, row) {
+    e.dataTransfer.setData('text/plain', row.id)
+    if (marks.picked.length < 2 || !marks.marked.has(row.id)) return
+    // Der Browser braucht für das Bild beim Ziehen ein Element im Dokument
+    const tag = document.createElement('div')
+    tag.textContent = `${marks.picked.length} Punkte`
+    tag.className = 'fixed -top-40 left-0 rounded-md bg-accent px-3 py-1.5 font-medium text-white dark:text-bg'
+    document.body.append(tag)
+    e.dataTransfer.setDragImage(tag, 12, 12)
+    setTimeout(() => tag.remove())
+  }
+  // Eine ausgewählte Karte nimmt alle ausgewählten mit, jede andere bewegt sich allein
+  function drop(row, to) {
+    if (marks.picked.length > 1 && marks.marked.has(row.id)) {
+      const changes = bulkChanges(marks.picked, sf, to)
+      if (changes.length) onMany(changes, bulkLabel(sf, changes))
+    } else if (row.props?.[sf.id] !== to) onRow(row.id, { props: { ...row.props, [sf.id]: to } })
+  }
 
   return (
+    <>
+    {marks.picked.length > 0 && <BulkBar db={db} rows={marks.picked} fields={fields} onMany={onMany} onClear={marks.clear} addOption={addOption} />}
     <div className="flex gap-3 overflow-x-auto pb-4">
       {columns.map(({ o, items }) => (
         <section
@@ -504,7 +540,7 @@ function KanbanView({ db, rows, fields, onOpen, onRow }) {
             e.preventDefault()
             setOver(null)
             const row = rows.find((r) => r.id === e.dataTransfer.getData('text/plain'))
-            if (row && row.props?.[sf.id] !== o.id) onRow(row.id, { props: { ...row.props, [sf.id]: o.id } })
+            if (row) drop(row, o.id)
           }}
           className={`flex w-64 shrink-0 flex-col gap-2 rounded-lg p-2 ${over === o.id ? 'bg-accent-soft' : 'bg-side'}`}
         >
@@ -516,11 +552,14 @@ function KanbanView({ db, rows, fields, onOpen, onRow }) {
             <article
               key={r.id}
               draggable
-              onDragStart={(e) => e.dataTransfer.setData('text/plain', r.id)}
+              onDragStart={(e) => startDrag(e, r)}
               onClick={() => onOpen(r.id)}
-              className="anim-row cursor-grab rounded-md border border-line bg-raised p-2.5 shadow-sm transition-[transform,box-shadow] duration-200 hover:-translate-y-px hover:shadow-md active:cursor-grabbing"
+              className={`group anim-row cursor-grab rounded-md border bg-raised p-2.5 ${marks.marked.has(r.id) ? 'border-accent' : 'border-line'} shadow-sm transition-[transform,box-shadow] duration-200 hover:-translate-y-px hover:shadow-md active:cursor-grabbing`}
             >
-              <p className={`mb-1.5 font-medium ${o.done ? 'text-muted line-through' : ''}`}>{r.title || 'Ohne Titel'}</p>
+              <div className="mb-1.5 flex items-start gap-2">
+                <p className={`min-w-0 flex-1 break-words font-medium ${o.done ? 'text-muted line-through' : ''}`}>{r.title || 'Ohne Titel'}</p>
+                {marks.canPick && <MarkBox row={r} marks={marks} order={items} className="mt-0.5" />}
+              </div>
               <LastComment id={r.id} className="-mt-1 mb-1.5" />
               <div className="flex flex-wrap items-center gap-1.5">
                 {r.props?.nr && <FieldValue field={{ type: 'nr' }} value={r.props.nr} db={db} />}
@@ -533,6 +572,7 @@ function KanbanView({ db, rows, fields, onOpen, onRow }) {
         </section>
       ))}
     </div>
+    </>
   )
 }
 

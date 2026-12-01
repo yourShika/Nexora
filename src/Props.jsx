@@ -3,7 +3,7 @@ import { ArrowSquareOut, Check, Plus, X } from '@phosphor-icons/react'
 import { openUrl } from '@tauri-apps/plugin-opener'
 import Menu, { MenuItem } from './Menu.jsx'
 import { DatePicker, TimeInput } from './DatePicker.jsx'
-import { CHIP_COLORS, REPEATS, chipHex, dayOf, formatDate, formatNr, isLate, isToday, option, timeOf } from './fields.js'
+import { CHIP_COLORS, REPEATS, chipHex, dayOf, formatDate, formatNr, isLate, isToday, option, timeOf, typedValue } from './fields.js'
 import { useApp } from './ctx.js'
 import { namesWith } from './assigned.js'
 import { colorOf, initials, personsOf } from './people.js'
@@ -185,8 +185,8 @@ function TextInput({ field, value, onChange }) {
   const [text, setText] = useState(value ?? '')
   useEffect(() => setText(value ?? ''), [value])
   const commit = () => {
-    const v = field.type === 'number' ? (text === '' ? null : Number(text.replace(',', '.'))) : text.trim() || null
-    if (v !== (value ?? null) && !Number.isNaN(v)) onChange(v)
+    const v = typedValue(field, text)
+    if (v !== undefined && v !== (value ?? null)) onChange(v)
   }
   return (
     <span className="flex items-center">

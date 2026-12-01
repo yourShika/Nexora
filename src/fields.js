@@ -151,6 +151,15 @@ export function describe(field, value) {
   return String(value)
 }
 
+// Eingabe in Text-, Zahl- und Link-Feldern: Wert, null für leer, undefined für keine gültige Zahl
+export function typedValue(field, text) {
+  const t = text.trim()
+  if (!t) return null
+  if (field.type !== 'number') return t
+  const n = Number(t.replace(',', '.'))
+  return Number.isFinite(n) ? n : undefined
+}
+
 export const option = (field, id) => field?.options?.find((o) => o.id === id) ?? (id ? { id, name: id, color: 'grau' } : null)
 
 export const newId = () => crypto.randomUUID().slice(0, 8)

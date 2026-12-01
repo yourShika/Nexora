@@ -1,7 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { withIds } from './assigned.js'
 import { bulkChanges, bulkFields, oneMessage, pick } from './bulk.js'
-import { lopConfig } from './fields.js'
+import { lopConfig, typedValue } from './fields.js'
 import { findHits, MAX_HITS } from './find.js'
 import { createInOrder, readSettled } from './inorder.js'
 import { treeKey } from './treekeys.js'
@@ -49,12 +50,42 @@ test('Seitenleiste: wählen, auf- und zuklappen, zum übergeordneten Eintrag, ö
 
 test('Mehrere Punkte: nur echte Änderungen, andere Felder bleiben, leer entfernt den Wert', () => {
   const { fields } = lopConfig()
-  assert.deepEqual(bulkFields(fields).map((f) => f.id), ['status', 'person', 'due'])
-  assert.deepEqual(bulkFields([{ id: 'x', type: 'text' }]), [])
+  assert.deepEqual(bulkFields(fields).map((f) => f.id), ['status', 'prio', 'due', 'person', 'followup', 'tags', 'repeat'])
+  // Der Status zuerst, Nummer und Abhängigkeiten nie
+  assert.deepEqual(bulkFields([{ id: 'x', type: 'text' }, { id: 'a', type: 'deps' }, { id: 's', type: 'status' }, { id: 'n', type: 'nr' }]).map((f) => f.id), ['s', 'x'])
   const person = fields.find((f) => f.id === 'person')
   const rows = [{ id: 'a', props: { person: ['Anna'], nr: 1 } }, { id: 'b', props: { person: ['Ben'], nr: 2 } }, { id: 'c', props: null }]
   assert.deepEqual(bulkChanges(rows, person, ['Anna']), [{ id: 'b', fields: { props: { person: ['Anna'], nr: 2 } } }, { id: 'c', fields: { props: { person: ['Anna'] } } }])
   assert.deepEqual(bulkChanges(rows, person, undefined).map((c) => [c.id, c.fields.props.person]), [['a', null], ['b', null]])
+})
+
+test('Mehrere Werte ergänzen, entfernen, ersetzen: nichts doppelt, andere Werte bleiben, Unverändertes wird nicht gespeichert', () => {
+  const run = (field, values, value, mode) => Object.fromEntries(bulkChanges(values.map((v, i) => ({ id: i, props: { x: v } })), { id: 'x', ...field }, value, mode).map((c) => [c.id, c.fields.props.x]))
+  const tags = [['a'], ['a', 'b'], null, ['c']]
+  assert.deepEqual(run({ type: 'multi' }, tags, ['b', 'A'], 'add'), { 0: ['a', 'b', 'A'], 1: ['a', 'b', 'A'], 2: ['b', 'A'], 3: ['c', 'b', 'A'] })
+  assert.deepEqual(run({ type: 'multi' }, tags, ['a'], 'remove'), { 0: null, 1: ['b'] })
+  assert.deepEqual(run({ type: 'multi' }, tags, ['a'], 'set'), { 1: ['a'], 2: ['a'], 3: ['a'] })
+  assert.deepEqual([run({ type: 'multi' }, tags, null, 'add'), run({ type: 'multi' }, tags, null, 'remove')], [{}, {}])
+  // Personen: alte Form mit einem Namen, Groß und Klein egal, die vorhandene Schreibweise bleibt
+  const people = ['Anna', ['Ben', 'anna'], null]
+  assert.deepEqual(run({ type: 'person' }, people, ['ANNA'], 'add'), { 2: ['ANNA'] })
+  assert.deepEqual(run({ type: 'person' }, people, ['Ben'], 'add'), { 0: ['Anna', 'Ben'], 2: ['Ben'] })
+  assert.deepEqual(run({ type: 'person' }, people, ['Anna'], 'remove'), { 0: null, 1: ['Ben'] })
+  // Beim Speichern (linkPeople) bleibt das Konto der vorhandenen Person, die neue bekommt ihres
+  const before = { person: ['Anna'], personIds: { Anna: 'a1' } }
+  const link = (value, mode) => withIds(bulkChanges([{ id: 'r', props: before }], { id: 'person', type: 'person' }, value, mode)[0].fields.props, before, [{ id: 'm1', label: 'Mia' }])
+  assert.deepEqual(link(['Mia'], 'add'), { person: ['Anna', 'Mia'], personIds: { Anna: 'a1', Mia: 'm1' } })
+  assert.equal(link(['Anna'], 'remove').personIds, undefined)
+  // Bei allen anderen Feldern zählt der Modus nicht
+  assert.deepEqual(run({ type: 'select' }, ['p1', 'p2'], 'p2', 'add'), { 0: 'p2' })
+  assert.deepEqual(run({ type: 'checkbox' }, [true, false, null], null), { 0: false })
+  assert.deepEqual(run({ type: 'checkbox' }, [true, false, null], true), { 1: true, 2: true })
+})
+
+test('Getipptes in Text- und Zahlfeldern: leer ist null, keine Zahl ist ungültig und löscht nichts', () => {
+  const n = { type: 'number' }
+  assert.deepEqual(['1,5', ' 0 ', '', '  ', '-', 'abc', 'Infinity', '1.000,5'].map((t) => typedValue(n, t)), [1.5, 0, null, null, undefined, undefined, undefined, undefined])
+  assert.deepEqual([' abc ', '  '].map((t) => typedValue({ type: 'text' }, t)), ['abc', null])
 })
 
 test('Auswählen: einzeln, mit Umschalt der ganze Bereich in beide Richtungen, auch zum Abwählen', () => {

@@ -2,6 +2,17 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.66.0',
+    date: '2026-12-01',
+    title: 'Mehr gemeinsam ändern',
+    items: [
+      '**Kanban:** Auch hier kannst du jetzt mehrere Karten auswählen. Das Kästchen erscheint, wenn der Mauszeiger über der Karte steht. Mit Umschalt wählst du alles dazwischen in derselben Spalte. Ziehst du eine ausgewählte Karte, kommen alle ausgewählten mit.',
+      '**Mehr Felder:** In Tabelle und Kanban änderst du jetzt alle Felder gemeinsam, zum Beispiel Priorität, Tags, Text, Zahl, Datum und Checkbox. Ausgenommen sind Titel, Nummer und Abhängigkeiten.',
+      '**Ergänzen, Entfernen oder Ersetzen:** Das wählst du bei Zuständigen, Tags und anderen Mehrfachauswahlen. Eingestellt ist Ergänzen, vorhandene Werte bleiben also. **Bisher wurden Zuständige immer ersetzt.**',
+      '**Sicherer:** Ist eine Zahl ungültig, lässt sich die Änderung nicht übernehmen. Strg+Z nimmt weiter alles in einem Schritt zurück.',
+    ],
+  },
+  {
     version: '0.65.2',
     date: '2026-12-01',
     title: 'Nummern und Einstellungen',
