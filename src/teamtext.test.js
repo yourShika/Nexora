@@ -1,5 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { drawingLine } from './free.js'
 import { canShare, createTexts, fromB64, toB64 } from './teamtext.js'
 import { codec, texts } from './testing.js'
 
@@ -90,6 +91,12 @@ test('Gleiches Markdown, anderer Baustein: ein unbeteiligter Absatz steht nach d
     const body = texts.body((await texts.seed(base)).state)
     assert.equal(await both(base, `Anna\n\n${body}`, `${body}\n\nBen`), `Anna\n\n${body}\n\nBen`)
   }
+})
+
+test('Zeichnung: ein Strich dazwischen von außen und ein gleichzeitig gelöschter bleiben auseinander', async () => {
+  const draw = (...xs) => `Vorher\n\n${drawingLine({ h: 240, ink: xs.map((x) => ({ t: 'pen', c: 'text', w: 2, p: [[x, 0], [x, 10]] })) })}\n\nNachher`
+  assert.equal(await both(draw(1, 2), draw(1, 5, 2), draw(1)), draw(1, 5))
+  assert.equal(await both(draw(1, 2, 3), draw(1, 3), draw(1, 2)), draw(1))
 })
 
 test('Was der Editor nicht versteht, wird abgelehnt statt verändert', async () => {

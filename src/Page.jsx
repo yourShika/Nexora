@@ -166,10 +166,12 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
   }, [live, node.title])
 
   // Inhalt ersetzen (alte Fassung, Umwandeln): jetzigen Stand vorher sichern, dann Editor neu aufbauen
-  async function replace(next) {
+  // make(Text von jetzt) gibt den neuen Text zurück
+  async function replace(make) {
     try {
       await saveAll()
       await db.snapshot(node.id)
+      let next = make(textNow())
       if (live && isFree(next) === live.free) {
         await live.replace(next)
         return true
@@ -178,6 +180,7 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
         // Wird frei oder wieder normal: erst alles übertragen, dann ersetzen
         await live.close()
         await app.team.sync()
+        next = make(await db.loadBody(node.id)) // auch, was andere bis eben geschrieben haben
       }
       await db.update(node.id, { body: next })
       if (live !== null || book) reopen()
@@ -281,7 +284,7 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
               <MenuItem icon={reading ? FrameCorners : Article} onClick={toggleReading}>{reading ? 'Original-Anordnung zeigen' : 'Als fließende Seite lesen'}</MenuItem>
             )}
             {node.kind === 'page' && !fixed && body !== null && (
-              <MenuItem icon={free ? Article : FrameCorners} onClick={() => (setMenu(null), replace(free ? toFlow(textNow()) : toFree(textNow())))}>
+              <MenuItem icon={free ? Article : FrameCorners} onClick={() => (setMenu(null), replace((md) => (isFree(md) !== free ? md : free ? toFlow(md) : toFree(md))))}>
                 {free ? `In normale Seite umwandeln${hasInk(latest ?? body) ? ' (Zeichnung entfällt)' : ''}` : 'In freie Seite umwandeln'}
               </MenuItem>
             )}
@@ -383,7 +386,7 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
         )}
       </article>
     </div>
-    {history && <History nodeId={node.id} team={book && !book.problem ? book.id : null} canRestore={!readOnly && !holder} current={latest ?? body ?? ''} onRestore={(v) => replace(v.body).then((ok) => ok && setHistory(false))} onClose={() => setHistory(false)} />}
+    {history && <History nodeId={node.id} team={book && !book.problem ? book.id : null} canRestore={!readOnly && !holder} current={latest ?? body ?? ''} onRestore={(v) => replace(() => v.body).then((ok) => ok && setHistory(false))} onClose={() => setHistory(false)} />}
     </div>
   )
 }

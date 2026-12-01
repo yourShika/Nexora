@@ -250,7 +250,7 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
         text = await mergeText(nb, r, local, known, own, takeAll)
         if (text.copy) copy = await conflictPage(nb, { ...local, ...next }, text.copy, me)
       } else if (local.body !== r.body && !isRoot) {
-        const changedHere = !known || local.body !== known.body
+        const changedHere = !known || (local.body !== known.body && !switchedClean(r, local, own))
         const changedThere = sent.get(`${nb.id}/${r.id}`) !== r.body && (!known || known.notebook_id !== nb.id || known.body_rev !== r.bodyRev)
         if (!changedHere || changedThere) next.body = r.body
         if (changedHere && changedThere && local.body.trim()) copy = await conflictPage(nb, { ...local, ...next }, local.body, me) // erst sichern, dann überschreiben
@@ -290,16 +290,26 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
     return store.save(nb.id, r.id, expect, old, { seed: r.text.seed, state, server: texts.sv(state), seq: r.text.seq, body })
   }
 
+  // Frei oder wieder normal geworden, und hier war alles übertragen? Der Server ersetzt einen gemeinsamen Text nur, wenn das
+  // Markdown davor alles daraus enthielt. Dann fehlt auch ohne eigene Fassung daneben nichts
+  const switchedClean = (r, local, own) => isFree(local.body) !== isFree(r.body) && !!own && !own.dirty && own.body === local.body
+
   // Text vom Server mit dem hiesigen zusammenführen. Gibt zurück, was zu tun ist:
   // save() schreibt Text und body zusammen, copy ist eine eigene Fassung, die sich nicht zusammenführen ließ
   async function mergeText(nb, r, local, known, own, takeAll) {
     const remote = fromB64(r.text.state)
-    const take = { changed: local.body !== r.body, save: async () => (nb.level === 'read' ? (await changeNode(local, { body: r.body })) && saveRemoteText(nb, r, r.body, own, remote).then(() => true) : saveRemoteText(nb, r, local.body, own, remote)) }
+    // Passt das Markdown auf dem Server noch nicht zum Text, wird der Text gespeichert (saveRemoteText)
+    const body = nb.level === 'read' || r.text.current ? r.body : texts.body(remote)
+    const take = { changed: local.body !== body, save: async () => (nb.level === 'read' ? (await changeNode(local, { body: r.body })) && saveRemoteText(nb, r, r.body, own, remote).then(() => true) : saveRemoteText(nb, r, local.body, own, remote)) }
     if (takeAll || nb.level === 'read') return take
     const mine = own?.seed === r.text.seed ? own : null
     const outside = mine ? local.body !== mine.body : !known || local.body !== known.body
     const keep = local.body.trim() && local.body !== r.body ? local.body : null
-    if (isFree(local.body) !== isFree(r.body)) return { ...take, copy: keep }
+    if (isFree(local.body) !== isFree(r.body)) {
+      // Hier umgewandelt, auf dem Server nichts Neues (z. B. nur das eben selbst Gesendete): das überträgt gleich pushAll
+      if (known?.notebook_id === nb.id && known.body_rev === r.bodyRev && r.text.current) return {}
+      return known && switchedClean(r, local, own) ? take : { ...take, copy: keep }
+    }
     if (mine && mine.seq >= r.text.seq) {
       // Dieser Text ist hier schon bekannt oder sogar neuer; Eigenes überträgt gleich pushAll
       if (outside || mine.dirty || mine.seq > r.text.seq || !r.text.current || local.body === r.body) return {}
@@ -319,8 +329,8 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
     }
     if (!state) return { ...take, copy: keep }
     const merged = texts.merge(state, remote)
-    const body = texts.body(merged)
-    return { changed: body !== local.body, save: () => store.save(nb.id, r.id, local.body, own, { seed: r.text.seed, state: merged, server: texts.sv(remote), seq: r.text.seq, body, dirty: 1 }) }
+    const both = texts.body(merged)
+    return { changed: both !== local.body, save: () => store.save(nb.id, r.id, local.body, own, { seed: r.text.seed, state: merged, server: texts.sv(remote), seq: r.text.seq, body: both, dirty: 1 }) }
   }
 
   async function isBelow(id, above) {

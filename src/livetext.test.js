@@ -69,7 +69,7 @@ async function setup(t) {
         sql: c.sql, api: c.api, texts, notebook: NB, node, level, retry: 150,
         onInfo: (i) => c.infos.push(i), onEnd: (r) => c.ends.push(r), onSave: (b) => c.saves.push(b),
       })
-      if (!live) return null
+      if (!live) return live
       open.push(live)
       // Wie im Editor: Eingabe melden, dann ändern
       live.type = (change) => (live.typed(), texts.write(live.doc, change(texts.read(live.doc)), 'editor'))
@@ -267,7 +267,7 @@ test('Recht entzogen, nur noch Lesen, Seite wird frei oder verschwindet: die Ver
   assert.ok(!b.text().includes('geheim'))
   await a.close()
   anna.set('<!-- nexora:canvas -->\n')
-  assert.equal(await anna.open(), null)
+  assert.equal(await anna.open(), undefined) // erst abgleichen
   anna.add('weg', 'page', NB, 'Weg', 'x')
   const w = await anna.open('edit', 'weg')
   anna.db.prepare("DELETE FROM nodes WHERE id = 'weg'").run()
@@ -433,4 +433,59 @@ test('Beim Weitertippen wird selten gespeichert, in der Pause und beim Schließe
   a.type((md) => `${md} zuletzt`)
   await a.close()
   assert.ok(anna.body().endsWith('zuletzt'))
+})
+
+const frei = (md) => serializeBoxes([{ x: 0, y: 20, w: 400, md }])
+
+test('Gerade umgewandelt: bis zum Abgleich noch kein gemeinsamer Text, danach wieder, in beide Richtungen', async (t) => {
+  const { anna, ben, settle } = await setup(t)
+  // Mit und ohne vorhandenen gemeinsamen Text
+  for (const [body, type] of [[frei('Frei'), true], ['Normal', false], [frei('Wieder frei'), true]]) {
+    anna.set(body)
+    assert.equal(await anna.open(), undefined) // null hieße: geht bei dieser Seite nie
+    await settle(anna, ben)
+    const a = await anna.open()
+    assert.equal(a.free, type)
+    a.type((md) => md.replace(/(Frei|frei|Normal)/, '$1 weiter'))
+    await a.close()
+    await settle(anna, ben)
+  }
+})
+
+test('Umwandeln legt nur dann eine Kopie daneben, wenn bei jemandem etwas nicht übertragen war', async (t) => {
+  for (const unsent of [false, true]) {
+    const { anna, ben } = await setup(t)
+    const [a, b] = [await anna.open(), await ben.open()]
+    b.type((md) => `${md} von Ben`)
+    await until(() => a.text().includes('von Ben'))
+    await b.flush()
+    await until(async () => (await ben.store()).dirty === 0)
+    // Bens Markdown ist noch nicht übertragen, sein Text aber schon
+    if (unsent) {
+      ben.offline = true
+      b.type((md) => `${md} und noch mehr`)
+      await b.flush()
+    }
+    await a.close()
+    await anna.team.run({ all: true })
+    anna.set(frei(anna.body()))
+    await anna.sync()
+    await b.close()
+    ben.offline = false
+    assert.equal((await ben.sync()).conflicts.length, unsent ? 1 : 0)
+    await anna.sync()
+    await ben.sync()
+    assert.equal(ben.body(), anna.body())
+    assert.ok(anna.body().startsWith('<!-- nexora:canvas -->'), 'bleibt umgewandelt')
+    assert.equal(ben.copies(), unsent ? 1 : 0)
+  }
+})
+
+test('Kommt zuerst der gemeinsame Text und das Markdown erst später, wird die Änderung trotzdem gemeldet', async (t) => {
+  const { anna, ben } = await setup(t)
+  const a = await anna.open()
+  a.type((md) => `${md} Anna`)
+  let report
+  await until(async () => (report = await ben.sync()) && ben.body().includes('Anna'))
+  assert.deepEqual([...report.texts], ['page'])
 })

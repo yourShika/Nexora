@@ -56,6 +56,8 @@ export const DrawingNode = Node.create({
   renderMarkdown: (node) => drawingLine({ h: node.attrs.h, ink: strokesOf(node) }),
 })
 
+// shortcut: bleibt von mehreren Strichen nur der letzte, schreibt die Bibliothek ihn in den ersten Knoten. Radiert jemand ihn
+// gleichzeitig weg, ist er wieder da. Kennungen je Strich lohnen erst, wenn das stört
 // Nur die geänderten Striche ersetzen, dann bleiben gleichzeitige Striche anderer erhalten. Gleiches am Anfang und Ende
 // wird vorab übersprungen: ein neuer Strich ersetzt so auch in einer großen Zeichnung nie alles
 export function changeStrokes(tr, pos, node, next) {

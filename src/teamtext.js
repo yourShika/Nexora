@@ -6,7 +6,7 @@
 // Yjs entfernt Bausteine, die eine ältere App nicht kennt.
 // Ohne Tauri und React, damit die Tests es mit dem echten Server prüfen können
 import * as Y from 'yjs'
-import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap'
+import { initProseMirrorDoc, updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap'
 import { Fragment, Mark, Node } from '@tiptap/pm/model'
 import { diffLines } from './diff.js'
 import { isFree, searchText } from './free.js'
@@ -140,11 +140,13 @@ export function createTexts(codec) {
   const readText = (text) => serialize(root(text).toJSON())
   const writeText = (text, md) => {
     const plain = toNode(md)
-    const put = (node) => updateYFragment(text.doc, text, node, { mapping: new Map(), isOMark: new Map() })
+    // Mit der Zuordnung von old erkennt updateYFragment Unverändertes auch dann, wenn davor etwas dazukommt oder wegfällt
+    const { doc: old, meta } = initProseMirrorDoc(text, codec.schema)
+    const put = (node) => updateYFragment(text.doc, text, node, meta)
     if (text.length) {
-      const kept = keepSame(plain, root(text), (n) => serialize({ type: 'doc', content: [n.toJSON()] }))
+      const kept = keepSame(plain, old, (n) => serialize({ type: 'doc', content: [n.toJSON()] }))
       const target = serialize(kept.toJSON()) === serialize(plain.toJSON()) ? kept : plain
-      for (const stage of stages(root(text), target)) put(stage)
+      for (const stage of stages(old, target)) put(stage)
       put(target)
     } else put(plain)
   }

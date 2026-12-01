@@ -22,7 +22,7 @@ const WAIT = 25_000
 const COLORS = ['#0f766e', '#b45309', '#7c3aed', '#be123c', '#1d4ed8', '#4d7c0f', '#a21caf', '#0e7490']
 export const colorOf = (user) => COLORS[[...user].reduce((sum, c) => (sum * 31 + c.charCodeAt(0)) >>> 0, 7) % COLORS.length]
 
-// Gibt null zurück, wenn sich diese Seite nicht gemeinsam bearbeiten lässt; sonst { doc, free, awareness, typed, replace, absorb, flush, close }.
+// Gibt null zurück, wenn sich diese Seite nicht gemeinsam bearbeiten lässt, undefined, wenn erst abgeglichen werden muss; sonst { doc, free, awareness, typed, replace, absorb, flush, close }.
 // onInfo({ writers: [{ user, name, color }], offline }) bei jeder Änderung, onSave(markdown, geändert) nach jedem Speichern,
 // onEnd(Grund) genau einmal, wenn es so nicht weitergeht: replaced | gone | free | access | level | update | reload
 export async function openLive({ sql, api, texts, notebook, node, level, onInfo = () => {}, onSave = () => {}, onEnd = () => {}, retry = RETRY }) {
@@ -35,14 +35,16 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
   if (!row) return null
   // Frei geworden oder wieder normal: das überträgt erst der Abgleich
   const free = isFree(row.body)
-  if (saved ? isFree(saved.body) !== free : !canShare(row.kind, row.body)) return null
+  if (saved && isFree(saved.body) !== free) return undefined
+  if (!saved && !canShare(row.kind, row.body)) return null
   const [found] = await sql.select('SELECT body, body_rev, gone FROM team_nodes WHERE notebook_id = $1 AND id = $2', [notebook, node])
   const base = found && !found.gone && found.body_rev ? found : null
   let start = saved?.state
   let seed = saved?.seed
   try {
     if (!saved) {
-      if (base && (!canShare(row.kind, base.body) || isFree(base.body) !== free)) return null
+      if (base && isFree(base.body) !== free) return undefined
+      if (base && !canShare(row.kind, base.body)) return null
       const first = await texts.seed(base ? base.body : row.body)
       ;({ seed } = first)
       start = first.state

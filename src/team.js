@@ -304,6 +304,7 @@ export function useLive(ready, book, node, { before, onSave, onReload }) {
         onEnd: (reason) => alive && (reason === 'update' ? set({ live: null }) : again()),
       })
       if (!alive) return opened?.close()
+      if (opened === undefined) return again() // gerade frei oder wieder normal geworden
       live = opened
       set({ live })
     })().catch((e) => {
@@ -316,7 +317,10 @@ export function useLive(ready, book, node, { before, onSave, onReload }) {
       live?.close().catch(() => {})
     }
   }, [key, attempt])
-  const reopen = useCallback(() => setAttempt((n) => n + 1), [])
+  const reopen = useCallback(() => {
+    failures.current = 0
+    setAttempt((n) => n + 1)
+  }, [])
   const current = state.key === `${key}|${attempt}`
   return { live: key === '' ? null : current ? state.live : undefined, id: `${key}|${attempt}`, writers: current ? state.writers : [], offline: current && state.offline, reopen }
 }
