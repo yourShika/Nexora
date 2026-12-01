@@ -2,6 +2,17 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.61.1',
+    date: '2026-12-01',
+    title: 'Flüssig schreiben im Team',
+    items: [
+      '**Kein ständiges Speichern mehr:** In geteilten Notizbüchern speichert Nexora auf diesem PC jetzt nach einer Sekunde Pause, beim Weiterschreiben spätestens alle drei Sekunden. Die anderen sehen deine Änderungen weiterhin fast sofort, und „Gespeichert“ flackert nicht mehr.',
+      '**Kein Ruckeln mehr:** Schreibt gleichzeitig jemand mit, stockt Nexora nicht mehr. Bisher wurde dabei immer wieder die ganze Seite umgewandelt und der Seitenbaum neu geladen.',
+      '**Wichtig, behoben:** In geteilten Seiten konnte in seltenen Fällen gerade getippter Text verschwinden. Änderungen von außen, zum Beispiel über MCP, konnten doppelt erscheinen. Bitte deshalb auf allen PCs aktualisieren, der Team-Server muss dafür nicht aktualisiert werden.',
+      '**Beim Beenden über das Tray-Menü** werden offene Seiten jetzt noch gespeichert.',
+    ],
+  },
+  {
     version: '0.61.0',
     date: '2026-11-30',
     title: 'Einfacher ins Team',

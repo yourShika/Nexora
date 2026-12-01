@@ -21,6 +21,7 @@ const LOCAL_CONFIG = ['onenote', 'obsidian'] // Verbindungen dieses PCs
 const COLUMNS = ['kind', ...PLAIN, ...JSON_FIELDS, 'body', 'created_at']
 const MAX_OPS = 200
 const MAX_BYTES = 8 * 1024 * 1024
+const REST = 60_000 // spätestens so oft wird das Markdown auch beim Weiterschreiben übertragen
 const FILE_PAUSE = 60_000 // so oft auch ohne Änderung nach lokal geänderten Anhängen sehen
 
 const now = () => new Date().toISOString()
@@ -74,12 +75,14 @@ async function entryId(a) {
 // sql: { select(text, args), execute(text, args) → { rowsAffected } } mit $1, $2, …
 // api(method, path, body) → JSON; wirft bei Fehlern des Servers Error mit status und code, ohne Verbindung ohne status
 // texts: createTexts() aus teamtext.js
+// quiet: so lange nach der letzten Änderung wartet das Markdown einer Seite mit gemeinsamem Text (siehe resting)
 // files: { stat(path, known), upload(id, path, base), download(id, path, hash, replace), copy(from, to), remove(path) }
-export function createTeamSync({ sql, api, files, texts, device = crypto.randomUUID() }) {
+export function createTeamSync({ sql, api, files, texts, device = crypto.randomUUID(), quiet = 8000 }) {
   const store = textStore(sql)
   const rejected = new Map() // Änderungen, die der Server ablehnt: "Notizbuch/Eintrag" → { key, title, message }; erst nach der nächsten Änderung neu versuchen
   const sent = new Map() // "Notizbuch/Eintrag" → Text, dessen Antwort noch fehlt: kommt er zurück, ist er kein fremder
   const fileState = new Map() // Notizbuch → { key, at, problems }
+  const bodySent = new Map() // "Notizbuch/Eintrag" → wann zuletzt das Markdown übertragen wurde (oder seit wann es wartet)
   let running = null
 
   const at = (id) => `/api/notebooks/${encodeURIComponent(id)}`
@@ -237,7 +240,12 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
       }
       let copy = null
       let text = null // gemeinsamer Text: wird nach den übrigen Feldern zusammen mit body gespeichert
-      const own = isRoot ? null : await store.get(nb.id, r.id)
+      const both = isRoot ? null : await store.load(nb.id, r.id)
+      if (both && both.body !== local.body) {
+        blocked = true // gerade gespeichert
+        continue
+      }
+      const own = both?.text() ?? null
       if (r.text && !isRoot) {
         text = await mergeText(nb, r, local, known, own, takeAll)
         if (text.copy) copy = await conflictPage(nb, { ...local, ...next }, text.copy, me)
@@ -265,7 +273,8 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
         inTree.add(copy)
         report.conflicts.push({ id: r.id, copy, title: local.title })
       }
-      if (changed || text?.changed) report.touched.add(r.id)
+      if (Object.keys(next).some((k) => k !== 'body' && next[k] !== local[k])) report.touched.add(r.id)
+      else if (changed || text?.changed) onlyText(local, report)
       await done()
     }
     return !blocked
@@ -439,7 +448,9 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
   async function withText(nb, item) {
     const { row, base, op } = item
     if (op.body === undefined || row.id === nb.id) return true
-    let own = await store.get(nb.id, row.id)
+    const both = await store.load(nb.id, row.id)
+    if (both?.body !== row.body) return false // gerade gespeichert: nächster Lauf
+    let own = both.text()
     // Frei geworden oder wieder normal: wird ersetzt, danach beginnt der gemeinsame Text neu
     const free = isFree(row.body)
     if (own ? isFree(own.body) !== free : !canShare(row.kind, row.body)) return true
@@ -483,7 +494,7 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
       const state = result.text.update ? texts.merge(item.text.state, fromB64(result.text.update)) : item.text.state
       const body = result.text.update ? texts.body(state) : row.body
       await store.save(nb.id, op.id, row.body, item.text, { ...item.text, state, server: texts.sv(state), seq: result.text.seq, body, dirty: 0 })
-      if (body !== row.body) report.touched.add(op.id)
+      if (body !== row.body) onlyText(row, report)
     }
     if (!took) next.body = base?.body ?? ''
     await saveBase(nb.id, op.id, next, { bodyRev: took ? result.bodyRev : (base?.body_rev ?? 0) })
@@ -514,9 +525,27 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
     }
   }
 
-  async function pushAll(nb, report) {
+  // Nur der Text ist anders: dafür muss niemand den ganzen Baum neu laden. Punkte zeigen dort den Stand ihrer Checkliste
+  const onlyText = (row, report) => (row.kind === 'row' ? report.touched : report.texts).add(row.id)
+
+  // Wird an einem gemeinsamen Text gerade geschrieben? Seine Änderungen überträgt die offene Seite sofort. Das Markdown
+  // dazu (für Verlauf und Suche) darf warten, sonst liefe bei jedem Satz ein ganzer Abgleich
+  async function resting(nb, { row, base, op }) {
+    if (!quiet || !row || !base || base.gone || op.body === undefined || op.kind || Object.keys(op.set).length) return false
+    if (isFree(row.body) !== isFree(base.body)) return false // frei oder wieder normal geworden: sofort, sonst arbeiten andere am alten Text weiter
+    const key = `${nb.id}/${row.id}`
+    if (!(Date.now() - Date.parse(row.updated_at) < quiet)) return bodySent.delete(key), false
+    if (!(await sql.select('SELECT 1 FROM team_texts WHERE notebook_id = $1 AND node_id = $2', [nb.id, row.id])).length) return false
+    if (!bodySent.has(key)) bodySent.set(key, Date.now())
+    if (Date.now() - bodySent.get(key) < REST) return true
+    bodySent.set(key, Date.now())
+    return false
+  }
+
+  async function pushAll(nb, report, all) {
     const items = []
     for (const x of await differences(nb)) {
+      if (!all && (await resting(nb, x))) continue
       x.key = canon(x.op)
       if (rejected.get(`${nb.id}/${x.op.id}`)?.key === x.key) continue
       if (x.row && !(await withText(nb, x))) report.again = true
@@ -722,7 +751,7 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
 
   // ---------- Ein Durchgang ----------
 
-  async function syncOne(nb, me, cursor, report) {
+  async function syncOne(nb, me, cursor, report, all) {
     const root = await getNode(nb.id)
     if (root?.deleted_at) return setNotebook(nb.id, { problem: 'trashed' }) // ruht, bis es wiederhergestellt ist
     if (!root && nb.cursor !== '0') {
@@ -736,12 +765,12 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
     if (!(await getNode(nb.id))) return // geteilt, aber der Inhaber hat noch nichts übertragen
     if (nb.level === 'read') await revert(nb, report)
     await syncFiles(nb, me, report)
-    if (nb.level !== 'read') await pushAll(nb, report)
+    if (nb.level !== 'read') await pushAll(nb, report, all)
     if (nb.problem || !nb.synced_at || Date.now() - Date.parse(nb.synced_at) > 30_000) await setNotebook(nb.id, { problem: null, synced_at: now() })
   }
 
-  async function cycle() {
-    const report = { touched: new Set(), conflicts: [], added: [], removed: [], reverted: [], problems: [], skipped: 0, sent: 0, activity: false, files: false, again: false, rebuilt: false, changed: false, me: null, assigned: [] }
+  async function cycle(all) {
+    const report = { touched: new Set(), texts: new Set(), conflicts: [], added: [], removed: [], reverted: [], problems: [], skipped: 0, sent: 0, activity: false, files: false, again: false, rebuilt: false, changed: false, me: null, assigned: [] }
     const mine = await notebooks()
     const st = await api('POST', '/api/notebooks/status', { known: mine.map((n) => n.id) })
     if (st.sync !== SYNC) throw new Error((st.sync ?? 1) < SYNC ? 'Der Team-Server ist zu alt. Bitte aktualisiere ihn auf mindestens 0.62.0.' : 'Diese Nexora-Version ist zu alt für den Team-Server. Bitte aktualisiere Nexora auf diesem PC.')
@@ -782,7 +811,7 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
       const r = remote.get(nb.id)
       if (!r || nb.server_id !== st.serverId || nb.user_id !== st.me.id) continue
       try {
-        await syncOne(nb, st.me, r.cursor, report)
+        await syncOne(nb, st.me, r.cursor, report, all)
       } catch (e) {
         if (e.offline) throw e
         // Rechte haben sich während des Laufs geändert: der nächste Durchgang klärt es über den Status
@@ -810,7 +839,8 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
   }
 
   return {
-    run: () => exclusive(cycle),
+    // all: auch Markdown, das sonst noch wartet, zum Beispiel bevor das Teilen endet
+    run: ({ all = false } = {}) => exclusive(() => cycle(all)),
     list: notebooks,
 
     share: (id) => exclusive(async () => {

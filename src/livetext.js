@@ -11,7 +11,8 @@ import { canShare, fromB64, REMOTE, textStore, toB64 } from './teamtext.js'
 import { SYNC } from './teamsync.js'
 
 const SEND = 150
-const SAVE = 400
+const PAUSE = 1000 // speichern, sobald so lange nichts mehr dazukam,
+const LATEST = 3000 // beim Weiterschreiben spätestens nach dieser Zeit
 const WRITING = 30_000 // so lange nach dem letzten Tippen sehen andere die Schreibmarke
 const RENEW = 12_000
 const RETRY = 5000
@@ -28,10 +29,9 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
   const store = textStore(sql)
   const session = crypto.randomUUID()
   const mayWrite = level !== 'read'
-  const loadRow = async () => (await sql.select('SELECT kind, body FROM nodes WHERE id = $1', [node]))[0]
 
-  const row = await loadRow()
-  let saved = await store.get(notebook, node) // zuletzt gespeicherter Stand, null solange es keinen gibt
+  const row = await store.load(notebook, node)
+  let saved = row?.text() ?? null // zuletzt gespeicherter Stand, null solange es keinen gibt
   if (!row) return null
   // Frei geworden oder wieder normal: das überträgt erst der Abgleich
   const free = isFree(row.body)
@@ -75,6 +75,13 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
       fn().catch((e) => console.error('Gemeinsamer Text', e))
     }, ms)
   }
+  let waiting = 0 // seit wann etwas auf das Speichern wartet
+  function saveSoon() {
+    if (ended) return
+    waiting ||= Date.now()
+    clearTimeout(timers.save)
+    timers.save = setTimeout(() => save().catch((e) => console.error('Gemeinsamer Text', e)), Math.max(0, Math.min(PAUSE, waiting + LATEST - Date.now())))
+  }
   const tell = () => !ended && onInfo({ writers, offline })
   const add = (update) => (outbox = outbox ? Y.mergeUpdates([outbox, update]) : update)
 
@@ -92,7 +99,7 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
       add(update)
       if (active) later('send', SEND, send)
     }
-    if (active || origin === REMOTE) later('save', SAVE, save)
+    if (active || origin === REMOTE) saveSoon()
   })
 
   // ---------- Speichern ----------
@@ -100,7 +107,9 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
   // Text und Markdown zusammen speichern. War jemand schneller, erst dessen Stand übernehmen
   function save() {
     if (!mayWrite || ended) return Promise.resolve()
-    saving = (saving ?? Promise.resolve()).then(async () => {
+    clearTimeout(timers.save)
+    return inOrder(async () => {
+      waiting = 0
       for (let i = 0; i < 5 && !ended; i++) {
         const body = texts.read(doc)
         // Nichts Neues, oder nur angesehen
@@ -115,15 +124,22 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
         await absorb()
       }
     })
-    return saving
+  }
+  // Speichern und Übernehmen immer nacheinander, sonst übernähmen zwei dieselbe Änderung von außen doppelt
+  function inOrder(fn) {
+    const next = (saving ?? Promise.resolve()).then(fn)
+    saving = next.catch(() => {})
+    return next
   }
 
   // Der Abgleich, ein anderes Fenster oder etwas außerhalb des Editors (z. B. MCP) hat geschrieben
   async function absorb() {
     if (ended) return
-    const [now, current] = [await loadRow(), await store.get(notebook, node)]
+    const now = await store.load(notebook, node)
     if (!now) return end('gone')
     if (isFree(now.body) !== free) return end('free')
+    if (saved && now.token === saved.token && now.body === savedBody) return // nichts Neues
+    const current = now.text()
     if (current ? current.seed !== seed : saved || now.body !== savedBody) return end('reload')
     if (!current) return
     Y.applyUpdate(doc, current.state, REMOTE)
@@ -200,7 +216,7 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
         sentCaret = mark
         if (update) server = have
         take(r)
-        if (update) later('save', SAVE, save)
+        if (update) saveSoon()
       } catch (e) {
         if (update) outbox = outbox ? Y.mergeUpdates([update, outbox]) : update
         if (failed(e)) later('send', retry, send)
@@ -261,7 +277,7 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
       lastTyped = Date.now()
       active = true
       if (first || outbox) later('send', SEND, send)
-      later('save', SAVE, save)
+      saveSoon()
     },
     // Ganzen Text ersetzen (frühere Fassung): als kleinste Änderung, damit Gleichzeitiges bleibt
     async replace(md) {
@@ -270,7 +286,9 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
       texts.write(doc, md, 'replace')
       await save()
     },
-    absorb: () => absorb().catch((e) => console.error('Gemeinsamer Text', e)),
+    // Markdown von jetzt, auch noch nicht Gespeichertes
+    markdown: () => texts.read(doc),
+    absorb: () => inOrder(absorb).catch((e) => console.error('Gemeinsamer Text', e)),
     flush: save,
     async close() {
       if (closing) return

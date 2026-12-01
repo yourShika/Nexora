@@ -61,12 +61,14 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
   const book = app.team?.of(node.id)
   const reloadRef = useRef(() => {})
   const wroteRef = useRef(false) // seit dem letzten Speichern selbst geschrieben (gemeinsamer Text)
+  const typedAt = useRef(0)
   const { live, id: liveId, writers, offline, reopen } = useLive(app.team?.ready ?? true, ['page', 'row'].includes(node.kind) ? book : null, node.id, {
     before: flush,
     onReload: () => reloadRef.current(),
     onSave: (md, changed) => {
       setLatest(md)
-      setStatus('saved')
+      // Beim Weiterschreiben wird zwischendurch gespeichert. Die Anzeige wechselt erst in der Pause, sonst flackert sie
+      if (Date.now() - typedAt.current > 800) setStatus('saved')
       if (changed && wroteRef.current) db.journal('bearbeitet', node.id, savedTitle.current).catch(() => {})
       if (changed && node.kind === 'row') patchTasks(md)
       wroteRef.current = false
@@ -99,9 +101,11 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
     db.loadBody(node.id).then((b) => alive && setBody(b), () => alive && setLoadError(true))
     db.touch(node.id).catch(() => {})
     addEventListener('blur', saveAll)
+    addEventListener('nexora-quit', saveAll)
     return () => {
       alive = false
       removeEventListener('blur', saveAll)
+      removeEventListener('nexora-quit', saveAll)
       flush()
     }
   }, [node.id, flush, saveAll])
@@ -186,6 +190,8 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
     }
   }
   const free = live ? live.free : isFree(body)
+  // Text von jetzt: ein gemeinsamer Text ist seit dem letzten Speichern vielleicht schon weiter
+  const textNow = () => live?.markdown() ?? latest ?? body
   // Lesemodus je Seite: freie Seite (z. B. aus OneNote) als fließender Text, nur zum Lesen; gespeichert bleibt die Anordnung
   const reading = free && node.config?.view === 'fluss'
   const toggleReading = () => (setMenu(null), flush(), onSave(node.id, { config: { ...node.config, view: reading ? null : 'fluss' } }))
@@ -275,7 +281,7 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
               <MenuItem icon={reading ? FrameCorners : Article} onClick={toggleReading}>{reading ? 'Original-Anordnung zeigen' : 'Als fließende Seite lesen'}</MenuItem>
             )}
             {node.kind === 'page' && !fixed && body !== null && (
-              <MenuItem icon={free ? Article : FrameCorners} onClick={() => (setMenu(null), replace(free ? toFlow(latest ?? body) : toFree(latest ?? body)))}>
+              <MenuItem icon={free ? Article : FrameCorners} onClick={() => (setMenu(null), replace(free ? toFlow(textNow()) : toFree(textNow())))}>
                 {free ? `In normale Seite umwandeln${hasInk(latest ?? body) ? ' (Zeichnung entfällt)' : ''}` : 'In freie Seite umwandeln'}
               </MenuItem>
             )}
@@ -356,16 +362,16 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
         ) : livePage.live ? (
           <LiveTranscript lines={livePage.lines} loading={livePage.loading} />
         ) : free && live ? (
-          <LiveFreeCanvas key={liveId} live={live} editable={!readOnly} onType={() => ((wroteRef.current = true), setStatus('saving'))} />
+          <LiveFreeCanvas key={liveId} live={live} editable={!readOnly} onType={() => ((typedAt.current = Date.now()), (wroteRef.current = true), setStatus('saving'))} />
         ) : free ? (
           <FreeCanvas key={reload} body={body} editable={!fixed} onChange={(md) => (setLatest(md), queue({ body: md }))} />
         ) : (
           live ? (
             <Editor
               key={liveId} live={live} editable={!readOnly} onReady={onReady}
-              onChange={(md, mine) => {
-                setLatest(md)
+              onChange={(_, mine) => {
                 if (!mine) return
+                typedAt.current = Date.now()
                 wroteRef.current = true
                 setStatus('saving')
                 live.typed()

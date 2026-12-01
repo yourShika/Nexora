@@ -208,6 +208,17 @@ export function textStore(sql) {
       const [row] = await sql.select('SELECT * FROM team_texts WHERE notebook_id = $1 AND node_id = $2', [nb, node])
       return row ? { ...row, state: fromB64(row.state), server: fromB64(row.server) } : null
     },
+    // Eintrag und Text in EINER Abfrage: { kind, body, token, text() }, ohne gemeinsamen Text ist text() null. Nacheinander
+    // gelesen gehören sie nicht sicher zusammen. Wird dazwischen gespeichert, sähe der alte Text wie eine Änderung von außen
+    // aus, und gerade Getipptes würde zurückgenommen
+    async load(nb, node) {
+      const [row] = await sql.select(
+        `SELECT n.kind, n.body AS now, t.seed, t.state, t.server, t.seq, t.body AS shared, t.dirty, t.token
+         FROM nodes n LEFT JOIN team_texts t ON t.notebook_id = $1 AND t.node_id = n.id WHERE n.id = $2`, [nb, node])
+      if (!row) return null
+      const { kind, now, shared, ...t } = row
+      return { kind, body: now, token: t.token, text: () => (t.token == null ? null : { ...t, body: shared, state: fromB64(t.state), server: fromB64(t.server) }) }
+    },
     // Gibt den neuen Stand zurück oder null, wenn jemand schneller war
     async save(nb, node, expect, old, values) {
       const next = { seed: old?.seed, server: new Uint8Array(), seq: 0, dirty: 0, ...values, token: crypto.randomUUID() }
