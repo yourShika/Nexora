@@ -1,7 +1,7 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AppWindow, ArrowCircleUp, ArrowsLeftRight, FileArrowDown, FileArrowUp, FolderSimplePlus, BookOpenText, Briefcase, ChartBar, House, LockSimpleOpen, ArrowsClockwise, LinkBreak, PlugsConnected, CalendarBlank, CaretRight, CheckSquare, Code, DotsThree, DownloadSimple, Export, FileText, FolderSimple, FrameCorners, GearSix, Lightning, ListChecks, MagnifyingGlass, Notebook, PencilSimple, PencilSimpleLine, Plus,
-  Browsers, Compass, LockSimple, Microphone, PushPin, SidebarSimple, Sparkle, Stamp, Star, Table, Timer, Trash, Tray, UsersThree, Warning, Wrench, CloudSlash,
+  Browsers, Compass, LockSimple, Microphone, PushPin, SidebarSimple, Sparkle, Stamp, Star, Table, Timer, Trash, Tray, UsersThree, Warning, Wrench, CloudSlash, Bell, Keyboard,
 } from '@phosphor-icons/react'
 import Menu, { MenuItem } from './Menu.jsx'
 import { NODE_DRAG } from './tabs.js'
@@ -9,6 +9,7 @@ import { useApp } from './ctx.js'
 import { DEFAULT_LOOK, setLook, useLook } from './theme.js'
 import { initials } from './people.js'
 import { teamText } from './team.js'
+import { treeKey } from './treekeys.js'
 import AppIcon from './AppIcon.jsx'
 
 export const COLORS = {
@@ -43,7 +44,38 @@ export default function Sidebar({ tree, area, favorites, counts, current, expand
   const run = (fn) => () => (setMenu(null), fn())
   const drag = useRef(null)
   const [over, setOver] = useState(null)
-  const ctx = { tree, expanded, current, renaming, actions, openMenu, drag, over, setOver }
+  // Tastatur: im Baum ist immer genau ein Eintrag mit Tab erreichbar, darin geht es mit den Pfeiltasten weiter
+  const treeRef = useRef(null)
+  const [focused, setFocused] = useState(null)
+  const visible = []
+  const walk = (n, level) => {
+    const kids = tree.children(n.id)
+    visible.push({ id: n.id, level, foldable: canFold(n, kids), open: expanded.has(n.id) })
+    if (expanded.has(n.id)) for (const k of kids) walk(k, level + 1)
+  }
+  for (const n of tree.roots) walk(n, 1)
+  const stop = [focused, current].find((id) => visible.some((v) => v.id === id)) ?? visible[0]?.id
+  const itemOf = (id) => treeRef.current?.querySelector(`[data-tree="${CSS.escape(id)}"]`)
+  function onTreeKey(e) {
+    if (e.ctrlKey || e.altKey || e.metaKey || e.target.closest('input')) return
+    const id = e.target.closest('[data-tree]')?.dataset.tree
+    const i = visible.findIndex((v) => v.id === id)
+    // Auf den kleinen Knöpfen daneben behalten Enter und Leertaste ihre Aufgabe
+    if (i < 0 || (e.target.closest('button') && !e.target.closest('[data-tree-title]'))) return
+    if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+      const r = itemOf(id).firstElementChild.getBoundingClientRect()
+      return openMenu({ preventDefault: () => e.preventDefault(), stopPropagation: () => e.stopPropagation(), clientX: r.left + 40, clientY: r.bottom }, tree.alive.get(id))
+    }
+    if (e.shiftKey) return
+    const todo = treeKey(e.key, visible, i)
+    if (!todo) return
+    e.preventDefault()
+    if (todo.focus) itemOf(todo.focus)?.focus()
+    else if (todo.toggle) actions.toggle(todo.toggle)
+    else if (todo.open) actions.open(todo.open)
+    else if (todo.rename) actions.startRename(todo.rename)
+  }
+  const ctx = { tree, expanded, current, renaming, actions, openMenu, drag, over, setOver, stop, setFocused }
 
   const m = menu?.node
   const look = useLook()
@@ -173,7 +205,7 @@ export default function Sidebar({ tree, area, favorites, counts, current, expand
           Notizbücher
         </Heading>
         {tree.roots.length ? (
-          <ul role="tree" aria-label="Notizbücher" data-tour="baum">
+          <ul ref={treeRef} role="tree" aria-label="Notizbücher" data-tour="baum" onKeyDown={onTreeKey}>
             {tree.roots.map((n) => <Row key={n.id} node={n} depth={0} ctx={ctx} />)}
           </ul>
         ) : (
@@ -293,11 +325,20 @@ export default function Sidebar({ tree, area, favorites, counts, current, expand
   )
 }
 
+const canFold = (node, kids) => kids.length > 0 || node.kind === 'notebook' || node.kind === 'section'
+
 function Row({ node, depth, ctx }) {
-  const { tree, expanded, current, renaming, actions, openMenu, drag, over, setOver } = ctx
+  const { tree, expanded, current, renaming, actions, openMenu, drag, over, setOver, stop, setFocused } = ctx
+  // Nach dem Umbenennen zurück auf den Eintrag, sonst ginge der Fokus verloren
+  const item = useRef(null)
+  const wasRenaming = useRef(false)
+  useEffect(() => {
+    if (wasRenaming.current && renaming !== node.id && document.activeElement === document.body) item.current?.focus()
+    wasRenaming.current = renaming === node.id
+  }, [renaming, node.id])
   const kids = tree.children(node.id)
   const open = expanded.has(node.id)
-  const foldable = kids.length > 0 || node.kind === 'notebook' || node.kind === 'section'
+  const foldable = canFold(node, kids)
   const active = current === node.id
   const mark = over?.id === node.id ? over.zone : null
 
@@ -309,7 +350,12 @@ function Row({ node, depth, ctx }) {
   }
 
   return (
-    <li role="treeitem" aria-expanded={foldable ? open : undefined} aria-selected={active}>
+    <li
+      ref={item} role="treeitem" data-tree={node.id} tabIndex={stop === node.id ? 0 : -1}
+      aria-level={depth + 1} aria-expanded={foldable ? open : undefined} aria-selected={active} aria-label={node.title || 'Ohne Titel'}
+      onFocus={(e) => e.target.closest('[data-tree]') === e.currentTarget && setFocused(node.id)}
+      className="outline-none [&:focus-visible>div]:outline-2 [&:focus-visible>div]:-outline-offset-2 [&:focus-visible>div]:outline-accent"
+    >
       <div
         draggable={renaming !== node.id}
         onDragStart={(e) => {
@@ -357,6 +403,8 @@ function Row({ node, depth, ctx }) {
           <RenameInput node={node} onDone={(title) => actions.rename(node.id, title)} />
         ) : (
           <button
+            tabIndex={-1}
+            data-tree-title
             onClick={() => actions.open(node.id)}
             onAuxClick={(e) => e.button === 1 && actions.openTab(node.id)} // Mittelklick: neuer Reiter
             onDoubleClick={() => actions.startRename(node.id)}
@@ -432,7 +480,7 @@ function UserButton({ current, actions }) {
   const open = (e) => {
     e.preventDefault()
     const r = e.currentTarget.getBoundingClientRect()
-    setMenu({ x: r.left, y: r.top - 214 }) // darüber; Menu schiebt es sonst ins Fenster
+    setMenu({ x: r.left, y: r.top - 282 }) // darüber; Menu schiebt es sonst ins Fenster
   }
   const run = (fn) => () => (close(), fn())
   return (
@@ -454,6 +502,8 @@ function UserButton({ current, actions }) {
       {menu && (
         <Menu x={menu.x} y={menu.y} onClose={close}>
           <MenuItem icon={Sparkle} onClick={run(actions.showNews)}>Neuigkeiten</MenuItem>
+          <MenuItem icon={Bell} onClick={run(actions.showNotices)}>Letzte Meldungen</MenuItem>
+          <MenuItem icon={Keyboard} onClick={run(actions.showShortcuts)}>Tastenkürzel</MenuItem>
           <MenuItem icon={Trash} onClick={run(() => actions.open('trash'))}>Papierkorb</MenuItem>
           <MenuItem icon={GearSix} onClick={run(() => actions.open('settings'))}>Einstellungen</MenuItem>
           <MenuItem icon={ArrowsClockwise} onClick={run(actions.checkUpdates)}>Nach Updates suchen</MenuItem>

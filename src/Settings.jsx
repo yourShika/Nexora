@@ -19,6 +19,7 @@ import { vault } from './Vault.jsx'
 import { FOLDER as OUTLOOK_FOLDER } from './outlook.js'
 import { ConfirmButton } from './Overview.jsx'
 import { HOTKEYS, accelFromEvent, hotkeyLabel } from './hotkey.js'
+import { ShortcutList } from './InfoDialogs.jsx'
 import { DEFAULT_LOOK, setLook, useDark, useLook } from './theme.js'
 import { THEMES, palette } from './colors.js'
 import * as db from './db.js'
@@ -736,9 +737,8 @@ export default function Settings({ hotkeys, hotkeyBusy, onHotkey, backup, onBack
         {HOTKEYS.map((h) => (
           <HotkeyRow key={h.id} item={h} accel={hotkeys[h.id]} busy={hotkeyBusy.includes(h.id)} onChange={onHotkey} />
         ))}
-        <p className="mt-4 text-sm text-muted">
-          In Nexora: Strg+K Suche, Strg+Umschalt+F Fokus-Modus, Strg+Umschalt+L Seitenleiste ein-/ausklappen, / im Text fügt Blöcke ein.
-        </p>
+        <p className="mb-5 mt-6 text-muted">Diese Kürzel sind fest. F1 zeigt sie jederzeit an.</p>
+        <ShortcutList />
       </section>
     ),
     erinnerungen: (

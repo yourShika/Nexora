@@ -2,6 +2,19 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.65.0',
+    date: '2026-12-01',
+    title: 'Schneller arbeiten',
+    items: [
+      '**Auf der Seite suchen:** Strg+F markiert alle Treffer auf der offenen Seite, auch auf freien Seiten und im Code. Mit Enter oder F3 geht es weiter, mit Umschalt zurück. Der Text bleibt dabei unverändert.',
+      '**Mehrere Punkte ändern:** In der Tabelle kannst du Punkte auswählen, mit Umschalt auch einen ganzen Bereich. Ändere dann Status, Zuständige oder Fälligkeit für alle zusammen, oder lege sie in den Papierkorb. Strg+Z nimmt alles in einem Schritt zurück.',
+      '**Seitenleiste per Tastatur:** Mit den Pfeiltasten wählst du Einträge und klappst sie auf oder zu. Enter öffnet, F2 benennt um, Umschalt+F10 öffnet das Menü.',
+      '**Tastenkürzel:** F1 zeigt alle Kürzel an einer Stelle, auch deine selbst gewählten.',
+      '**Letzte Meldungen:** Meldungen mit einem Knopf wie „Rückgängig“ bleiben 15 Sekunden sichtbar und warten, solange der Mauszeiger darauf liegt. Die letzten 50 kannst du über deinen Namen unten links nachlesen, bis du Nexora beendest.',
+      '**Wichtig, behoben:** Bei schnellen Änderungen hintereinander konnte die ältere zuletzt gespeichert werden. Nach einem Neustart stand dann der alte Wert da, in Listen konnte eine Nummer doppelt vergeben werden.',
+    ],
+  },
+  {
     version: '0.64.0',
     date: '2026-12-01',
     title: 'Protokolle und Fehlerdiagnose',

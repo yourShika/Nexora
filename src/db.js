@@ -3,6 +3,7 @@ import { emit } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { commentTrace, taskCount, today } from './fields.js'
 import { searchText } from './free.js'
+import { createInOrder } from './inorder.js'
 import { norm } from './searchquery.js'
 
 let conn
@@ -80,7 +81,11 @@ export async function create(kind, parentId, title = '', extra = {}) {
   return node
 }
 
-export async function update(id, fields) {
+// Änderungen am selben Eintrag in der Reihenfolge der Aufrufe speichern, sonst kann die ältere zuletzt ankommen
+const inOrder = createInOrder()
+export const update = (id, fields) => inOrder(id, () => writeNode(id, fields))
+
+async function writeNode(id, fields) {
   // Suchfassung ohne Striche gleich mitschreiben (Migration 011)
   if ('body' in fields) fields = { ...fields, plain: searchText(fields.body) }
   const keys = Object.keys(fields).filter((k) => FIELDS.has(k))

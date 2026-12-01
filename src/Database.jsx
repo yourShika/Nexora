@@ -3,6 +3,9 @@ import { ArrowSquareOut, ArrowsDownUp, CalendarBlank, ChartBarHorizontal, DotsSi
 import { Chip, FieldEditor, FieldValue } from './Props.jsx'
 import { CommentCount, LastComment, Progress, QuickAdd, RowItem } from './Rows.jsx'
 import { ConfirmButton } from './Overview.jsx'
+import BulkBar from './Bulk.jsx'
+import { pick } from './bulk.js'
+import { useApp } from './ctx.js'
 import RulesPanel from './Rules.jsx'
 import { Cover, IconRow } from './PageHead.jsx'
 import CalendarView from './Calendar.jsx'
@@ -76,7 +79,7 @@ const VIEWS = [
 
 const SORT_BUTTON = ['list', 'kanban'] // die Tabelle sortiert im Spaltenkopf, Kalender und Zeitleiste nach Datum
 
-export default function DatabaseView({ db, rows, onOpen, onAdd, onRow, onConfig, onTitle, onSave }) {
+export default function DatabaseView({ db, rows, onOpen, onAdd, onRow, onMany, onConfig, onTitle, onSave }) {
   const config = db.config
   const fields = config.fields
   const [panel, setPanel] = useState(null) // 'felder' | 'regeln'
@@ -174,6 +177,7 @@ export default function DatabaseView({ db, rows, onOpen, onAdd, onRow, onConfig,
               onFields={(next) => setConfig({ fields: next })}
               onOpen={onOpen}
               onRow={onRow}
+              onMany={onMany}
               addOption={addOption}
             />
           )}
@@ -241,7 +245,22 @@ function SortMenu({ x, y, fields, sorts, onSorts, onClose }) {
   )
 }
 
-function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onFields, onOpen, onRow, addOption }) {
+function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onFields, onOpen, onRow, onMany, addOption }) {
+  // Auswahl zum gemeinsamen Ändern, nicht in Listen nur zum Lesen. Was nicht mehr zu sehen ist (gefiltert, gelöscht,
+  // erledigt), zählt nie mit: sonst würde etwas Unsichtbares geändert
+  const canPick = useApp()?.team?.of(db.id)?.level !== 'read'
+  const [marked, setMarked] = useState(new Set())
+  const lastPick = useRef(null)
+  const picked = canPick ? rows.filter((r) => marked.has(r.id)) : []
+  useEffect(() => {
+    if (picked.length !== marked.size) setMarked(new Set(picked.map((r) => r.id)))
+  }, [rows, canPick])
+  const toggleAll = () => setMarked(new Set(picked.length === rows.length ? [] : rows.map((r) => r.id)))
+  const toggleOne = (id, range) => {
+    const last = lastPick.current // vorher merken: React ruft die Funktion in setMarked erst später auf
+    lastPick.current = id
+    setMarked((m) => pick(m, rows.map((r) => r.id), id, { last, range }))
+  }
   const cols = [...fields.filter((f) => f.type === 'nr'), TITLE, ...fields.filter((f) => f.type !== 'nr')]
   // Sortieren im Kopf: Klick nur nach dieser Spalte, Umschalt+Klick als weitere Ebene, Rechtsklick öffnet ein Menü
   const [headMenu, setHeadMenu] = useState(null) // { x, y, id }
@@ -259,7 +278,8 @@ function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onField
     onFields(rest)
   }
   const width = (c) => (live ?? widths)[c.id] ?? COL_WIDTH[c.type] ?? 128
-  const total = 24 + cols.reduce((s, c) => s + width(c), 0)
+  const first = canPick ? 48 : 24
+  const total = first + cols.reduce((s, c) => s + width(c), 0)
 
   // Spaltenbreite am rechten Rand ziehen; Doppelklick setzt sie zurück
   function resize(e, c) {
@@ -285,14 +305,23 @@ function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onField
 
   return (
     <div className="overflow-x-auto">
+      {picked.length > 0 && <BulkBar db={db} rows={picked} fields={fields} onMany={onMany} onClear={() => setMarked(new Set())} addOption={addOption} />}
       <table className="table-fixed border-collapse" style={{ width: total, minWidth: '100%' }}>
         <colgroup>
-          <col style={{ width: 24 }} />
+          <col style={{ width: first }} />
           {cols.map((c) => <col key={c.id} style={{ width: width(c) }} />)}
         </colgroup>
         <thead>
           <tr className="border-b border-line text-left text-xs text-muted">
-            <th aria-label="Reihenfolge" />
+            <th className="p-0 text-right">
+              {canPick && rows.length > 0 && (
+                <input
+                  type="checkbox" aria-label="Alle sichtbaren Punkte auswählen" title="Alle sichtbaren Punkte auswählen"
+                  checked={picked.length === rows.length} ref={(el) => el && (el.indeterminate = picked.length > 0 && picked.length < rows.length)}
+                  onChange={toggleAll} className="mr-1.5 size-4 align-middle accent-[var(--accent)]"
+                />
+              )}
+            </th>
             {cols.map((c) => { const level = sorts.findIndex((s) => s.field === c.id); return (
               <th
                 key={c.id}
@@ -345,11 +374,20 @@ function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onField
           {rows.map((r) => (
             <tr key={r.id} {...drag.target(r)} className={`group border-b border-line ${isDone(r, fields) ? 'opacity-60' : ''} ${drag.mark(r)}`}>
               <td className="px-0 py-0.5 align-middle">
+                <span className="flex items-center justify-end">
                 {drag.enabled && (
                   <span {...drag.handle(r)} title="Ziehen, um die Reihenfolge zu ändern" aria-label="Zeile verschieben" className="invisible flex cursor-grab justify-center text-faint group-hover:visible">
                     <DotsSixVertical size={16} weight="bold" />
                   </span>
                 )}
+                {canPick && (
+                  <input
+                    type="checkbox" aria-label={`${r.title || 'Ohne Titel'} auswählen`} title="Auswählen, mit Umschalt den ganzen Bereich"
+                    checked={marked.has(r.id)} onChange={(e) => toggleOne(r.id, e.nativeEvent.shiftKey)}
+                    className={`ml-1 mr-1.5 size-4 shrink-0 accent-[var(--accent)] ${picked.length ? '' : 'opacity-0 focus-visible:opacity-100 group-hover:opacity-100'}`}
+                  />
+                )}
+                </span>
               </td>
               {cols.map((c) => (
                 <td key={c.id} className="px-0 py-0.5 align-middle">

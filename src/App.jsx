@@ -64,6 +64,8 @@ import { syncVault } from './obsidian.js'
 import ShareDialog from './Share.jsx'
 import { membersOf, refreshMembers, team as teamServer, useAssigned, useMembers, useTeam } from './team.js'
 import ErrorBoundary from './ErrorBoundary.jsx'
+import { takeNumber } from './bulk.js'
+import { NoticesDialog, ShortcutsDialog } from './InfoDialogs.jsx'
 import { note } from './errorlog.js'
 import { sendErrors } from './errorsend.js'
 import { setLinkData } from './Links.jsx'
@@ -230,12 +232,23 @@ export default function App() {
     const t = setInterval(() => vault.status().then((s) => s.status !== 'unlocked' && setVaultOpen(false), () => {}), 30_000)
     return () => clearInterval(t)
   }, [vaultOpen])
-  // Hinweise verschwinden nach ein paar Sekunden von selbst
+  // Hinweise verschwinden nach ein paar Sekunden von selbst, mit Knopf (z. B. „Rückgängig“) später und nie,
+  // während der Mauszeiger oder der Fokus darauf liegt
+  const [holdNotice, setHoldNotice] = useState(false)
+  useEffect(() => setHoldNotice(false), [notice])
   useEffect(() => {
-    if (!notice) return
-    const t = setTimeout(() => setNotice(''), 6000)
+    if (!notice || holdNotice) return
+    const t = setTimeout(() => setNotice(''), notice.run ? 15_000 : 6000)
     return () => clearTimeout(t)
-  }, [notice])
+  }, [notice, holdNotice])
+  // Zum Nachlesen, nur im Arbeitsspeicher: Meldungen enthalten Titel und gehören nicht ins Protokoll
+  const said = useRef([])
+  const keepSaid = (text, isError) => {
+    if (text) said.current = [{ at: Date.now(), text, error: isError }, ...said.current].slice(0, 50)
+  }
+  useEffect(() => keepSaid(typeof notice === 'string' ? notice : notice?.text, false), [notice])
+  useEffect(() => keepSaid(error, true), [error])
+  const [info, setInfo] = useState(null) // 'kuerzel' | 'meldungen'
   const [hotkeys, setHotkeys] = useState(() => Object.fromEntries(HOTKEYS.map((h) => [h.id, h.fallback])))
   const [hotkeyBusy, setHotkeyBusy] = useState([])
   const hotkeyError = hotkeyBusy.length ? `${hotkeyLabel(hotkeys[hotkeyBusy[0]])} ist belegt. Andere Tasten wählen` : ''
@@ -456,6 +469,10 @@ export default function App() {
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         setSearching((s) => !s)
+      }
+      if (e.key === 'F1' && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+        e.preventDefault()
+        setInfo((i) => (i === 'kuerzel' ? null : 'kuerzel'))
       }
       // Strg+Z / Strg+Y (oder Strg+Umschalt+Z) außerhalb von Text: Änderungen an Seiten, Listen und Punkten
       const key = e.key.toLowerCase()
@@ -761,6 +778,10 @@ export default function App() {
   }, [tree])
 
   const dbOf = (row) => tree.alive.get(row.parent_id) ?? null
+  // Schon vergebene Nummern, bis der neue Stand der Listen da ist (takeNumber); offene Gruppe von saveMany
+  const numbers = useRef(new Map())
+  useEffect(() => numbers.current.clear(), [nodes])
+  const group = useRef(null)
 
   // Team-Notizbuch, in dem der Eintrag liegt
   const teamBook = useCallback((id) => team.books.get(pathOf(id)[0]?.id), [team.books, pathOf])
@@ -914,7 +935,8 @@ export default function App() {
     if (node?.kind === 'row' && fields.props) {
       logChanges(node, fields.props)
       if (!replay) {
-        repeatIfDone(node, fields.props)
+        const next = repeatIfDone(node, fields.props)
+        group.current?.wait.push(next)
         const fs = fieldsOf(dbOf(node))
         if (!isDone(node, fs) && isDone({ props: fields.props }, fs)) db.journal('erledigt', id, node.title).catch(() => {})
       }
@@ -929,7 +951,11 @@ export default function App() {
     const fs = fieldsOf(list)
     for (const { rule, messages, reverted } of fired) {
       db.addActivity(row.id, 'change', `Regel${reverted ? ' zurückgenommen' : ''}: ${ruleTitle(rule, fs)}`).catch(() => {})
-      for (const text of messages) message(rule.name?.trim() || list.title || 'Nexora', [text, row.title || 'Ohne Titel'].filter(Boolean).join('\n')).catch(() => {})
+      for (const text of messages) {
+        const say = [rule.name?.trim() || list.title || 'Nexora', [text, row.title || 'Ohne Titel'].filter(Boolean).join('\n')]
+        if (group.current) group.current.messages.push(say)
+        else message(...say).catch(() => {})
+      }
     }
   }
   // Neue Punkte einer Liste: Regeln „Neuer Punkt“; Anlegen, Zuteilen und Übernehmen aus einer Checkliste laufen hier durch
@@ -978,7 +1004,8 @@ export default function App() {
     if (!created) return
     await db.update(created.id, { body: await db.loadBody(row.id) }).catch(() => {})
     db.addActivity(row.id, 'change', `Wiederholung: nächster Termin ${formatDate(copy.due)} angelegt`).catch(() => {})
-    setNotice(`Nächster Termin angelegt: ${formatDate(copy.due)}`)
+    if (!group.current) setNotice(`Nächster Termin angelegt: ${formatDate(copy.due)}`)
+    return true
   }
 
   // Verlauf je Punkt: jede geänderte Eigenschaft als "Status: Offen → Wartet"
@@ -1000,6 +1027,17 @@ export default function App() {
     if (!keys.length) return
     const entry = { id: node.id, before: before ?? Object.fromEntries(keys.map((k) => [k, node[k] ?? null])), after: Object.fromEntries(keys.map((k) => [k, fields[k] ?? null])) }
     const h = history.current
+    const g = group.current
+    if (g) {
+      if (!g.step) {
+        g.step = { entries: [], label: g.label, at: Date.now() }
+        h.done.push(g.step)
+        if (h.done.length > 100) h.done.shift()
+      }
+      g.step.entries.push(entry)
+      h.undone = []
+      return
+    }
     const t = tick.current
     const last = h.done.at(-1)
     const same = last?.entries.length === 1 && last.entries[0].id === entry.id && Object.keys(last.entries[0].after).join() === keys.join() && Date.now() - last.at < 2000
@@ -1011,6 +1049,29 @@ export default function App() {
     }
     h.undone = []
     if (!t.armed) (t.armed = true), setTimeout(() => ((t.n += 1), (t.armed = false)))
+  }
+  // Mehrere Punkte zusammen ändern: jeder läuft wie einzeln durch save() (Rechte, Regeln, Zuweisungen, Verlauf).
+  // Für Strg+Z ist alles ein Schritt, auch die nächsten Termine wiederkehrender Punkte, die etwas später entstehen
+  // changes: [{ id, fields }]; gibt die Zahl der geänderten Punkte zurück
+  async function saveMany(changes, label) {
+    if (group.current || !changes.length) return 0
+    const g = (group.current = { label, wait: [], messages: [], step: null })
+    let done = 0
+    let made = 0
+    try {
+      for (const { id, fields } of changes) {
+        if (save(id, fields) === false) break // keine Rechte: der Hinweis steht schon da
+        done++
+      }
+      made = (await Promise.allSettled(g.wait)).filter((r) => r.value).length
+    } finally {
+      group.current = null
+    }
+    // Eine Windows-Meldung für alle, statt eine je Punkt
+    if (g.messages.length === 1) message(...g.messages[0]).catch(() => {})
+    else if (g.messages.length) message('Nexora', `${g.messages.length} Meldungen durch Regeln. Einzelheiten stehen im Verlauf der Punkte.`).catch(() => {})
+    if (done) setNotice({ text: `${label}.${made ? ` ${made === 1 ? 'Ein nächster Termin' : `${made} nächste Termine`} angelegt.` : ''}`, label: 'Rückgängig', run: () => undoKeys.current.undo() })
+    return done
   }
   // neu angelegt: rückgängig = in den Papierkorb
   const rememberNew = (node) => remember(node, { deleted_at: null }, { before: { deleted_at: new Date().toISOString() }, label: `„${node.title || 'Ohne Titel'}“ angelegt` })
@@ -1067,8 +1128,8 @@ export default function App() {
     const sf = statusField(config.fields)
     const next = { ...(sf && !props[sf.id] ? { [sf.id]: sf.options[0]?.id } : {}), ...props }
     if (config.fields.some((f) => f.type === 'nr') && !next.nr) {
-      next.nr = config.nextNr
-      config = { ...config, nextNr: config.nextNr + 1 }
+      next.nr = takeNumber(numbers.current, list.id, config.nextNr)
+      config = { ...config, nextNr: next.nr + 1 }
     }
     if (config !== list.config) save(list.id, { config })
     return next
@@ -1407,6 +1468,8 @@ export default function App() {
   const actions = {
     fromTemplate,
     showNews: () => setNews(appVersion),
+    showNotices: () => setInfo('meldungen'),
+    showShortcuts: () => setInfo('kuerzel'),
     startSetup: () => setSetup({ first: false }),
     // Rundgang: Seitenleiste muss sichtbar sein; Seite und Liste aus dem aktiven Bereich, die Hilfeseite zuerst
     startTour() {
@@ -1821,6 +1884,8 @@ export default function App() {
     { label: 'Obsidian-Vault importieren …', run: () => actions.importForeign('obsidian') },
     { label: 'Obsidian-Vault verbinden (laufend abgleichen) …', run: () => actions.connectVault() },
     { label: 'Notion-Export importieren (Zip) …', run: () => actions.importForeign('notion') },
+    { label: 'Tastenkürzel (F1)', run: () => actions.showShortcuts() },
+    { label: 'Letzte Meldungen', run: () => actions.showNotices() },
     { label: 'Einstellungen', run: () => actions.open('settings') },
     { label: 'Papierkorb', run: () => actions.open('trash') },
     { label: 'Darstellung: Hell', run: () => setLook({ mode: 'light' }) },
@@ -1995,6 +2060,7 @@ export default function App() {
         onOpen={actions.open}
         onAdd={(title, props) => addRow(node.id, title, props)}
         onRow={save}
+        onMany={saveMany}
         onConfig={(config) => save(node.id, { config })}
         onTitle={(title) => save(node.id, { title })}
         onSave={save}
@@ -2137,6 +2203,8 @@ export default function App() {
       )}
       {sharing && tree.alive.has(sharing) && <ShareDialog node={tree.alive.get(sharing)} onClose={() => setSharing(null)} />}
       {news && <News version={news} onClose={() => setNews(null)} />}
+      {info === 'kuerzel' && <ShortcutsDialog hotkeys={hotkeys} onClose={() => setInfo(null)} />}
+      {info === 'meldungen' && <NoticesDialog list={said.current} onClose={() => setInfo(null)} />}
       {tour && (
         <Tour
           stations={tour.stations}
@@ -2155,7 +2223,10 @@ export default function App() {
       {oneNoteRun && !oneNoteRun.silent && <OneNoteProgress run={oneNoteRun} onStop={() => (stopSync.current = true)} onClose={() => setOneNoteRun(null)} />}
       {notice && !error && (
         // über dem OneNote-Fenster, wenn es offen ist
-        <div role="status" className={`anim-toast fixed right-4 z-50 flex max-w-sm items-start gap-3 rounded-lg border border-line bg-raised p-3 shadow-[var(--shadow)] ${oneNoteRun && !oneNoteRun.silent ? 'bottom-40' : 'bottom-4'}`}>
+        <div
+          role="status" onMouseEnter={() => setHoldNotice(true)} onMouseLeave={() => setHoldNotice(false)}
+          onFocus={() => setHoldNotice(true)} onBlur={() => setHoldNotice(false)}
+          className={`anim-toast fixed right-4 z-50 flex max-w-sm items-start gap-3 rounded-lg border border-line bg-raised p-3 shadow-[var(--shadow)] ${oneNoteRun && !oneNoteRun.silent ? 'bottom-40' : 'bottom-4'}`}>
           <span className="flex-1">{typeof notice === 'string' ? notice : notice.text}</span>
           {notice.run && (
             <button onClick={() => (setNotice(''), notice.run())} className="shrink-0 rounded-md px-2 py-0.5 font-medium text-accent hover:bg-hover">

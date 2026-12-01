@@ -157,6 +157,10 @@ button.mention:hover { background: color-mix(in oklab, var(--chip, var(--accent)
 /* Bilder: Griffe an den Seiten und unteren Ecken, sichtbar bei Maus darüber oder Auswahl */
 .tiptap img { display: block; max-width: 100%; height: auto; border-radius: 6px; cursor: default; }
 .tiptap [data-resize-wrapper] { display: inline-block !important; max-width: 100%; }
+/* Suche auf der Seite (FindBar.jsx); feste Farben, in Hell und Dunkel gut lesbar */
+::highlight(fund) { background-color: #ffe08a; color: #1a1a1a; }
+::highlight(fund-aktiv) { background-color: #ff9a3d; color: #1a1a1a; }
+
 .tiptap .ProseMirror-selectednode img { outline: 2px solid var(--accent); outline-offset: 2px; }
 .tiptap [data-resize-handle] { z-index: 1; opacity: 0; transition: opacity 0.15s; }
 .tiptap [data-resize-wrapper]:hover [data-resize-handle],

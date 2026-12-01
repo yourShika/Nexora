@@ -9,6 +9,7 @@ import { Cover, IconRow } from './PageHead.jsx'
 import History from './History.jsx'
 import * as db from './db.js'
 import Editor from './Editor.jsx'
+import FindBar from './FindBar.jsx'
 import FreeCanvas, { LiveFreeCanvas } from './FreeCanvas.jsx'
 import { hasInk, isFree, toFlow, toFree } from './free.js'
 import { IconButton } from './Sidebar.jsx'
@@ -32,6 +33,20 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
   const [history, setHistory] = useState(false)
   const [latest, setLatest] = useState(null)
   const [reload, setReload] = useState(0)
+  // Suchen auf der Seite: { focus: Zähler, initial: markierter Text }
+  const article = useRef(null)
+  const [find, setFind] = useState(null)
+  useEffect(() => {
+    const onKey = (e) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'f') return
+      if (document.querySelector('[role=dialog]')) return // ein Dialog liegt darüber
+      e.preventDefault()
+      const marked = String(getSelection())
+      setFind((f) => ({ focus: (f?.focus ?? 0) + 1, initial: f ? f.initial : marked.length <= 100 && !marked.includes('\n') ? marked : '' }))
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [])
   const [menu, setMenu] = useState(null)
   const app = useApp()
   const [checklist, setChecklist] = useState(false)
@@ -314,8 +329,9 @@ export default function Page({ node, path, autoFocus, onPatch, onSave, onRemove,
           <PencilSimple size={16} className="shrink-0 text-accent" aria-hidden /> Der Text wird gerade von {holder} bearbeitet. Du kannst weiterschreiben, sobald die Seite frei ist.
         </p>
       )}
+      {find && <FindBar root={article} focus={find.focus} initial={find.initial} onClose={() => setFind(null)} />}
       <Cover node={node} onSave={onSave} />
-      <article data-page-id={node.id} className={`${free && !reading ? '' : 'mx-auto max-w-[var(--page)]'} px-6 md:px-12 ${node.cover ? 'pt-4' : 'pt-8'}`}>
+      <article ref={article} data-page-id={node.id} className={`${free && !reading ? '' : 'mx-auto max-w-[var(--page)]'} px-6 md:px-12 ${node.cover ? 'pt-4' : 'pt-8'}`}>
         <IconRow node={node} onSave={onSave} />
         <input
           ref={mention.ref}

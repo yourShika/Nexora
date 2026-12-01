@@ -235,6 +235,8 @@ export function useInk({ ink, setInk, local, scale = () => 1, editable, boxes, h
     if (!drawing) return
     const key = (e) => {
       if (active !== me) return
+      // Wer in einem Feld tippt (z. B. in der Suche auf der Seite), meint nicht die Auswahl
+      if (document.activeElement?.closest('input, textarea')) return
       const typing = document.activeElement?.closest('.free-box')
       const ctrl = e.ctrlKey || e.metaKey
       const k = e.key.toLowerCase()
