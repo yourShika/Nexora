@@ -1,10 +1,10 @@
 import { getToken } from './auth.js'
 
-// Fehler des Servers: status, code (für die passende Seite) und fields (je Eingabefeld)
+// Fehler des Servers: status, code (für die passende Seite), fields (je Eingabefeld) und count (Zahl zum Bestätigen)
 export class ApiError extends Error {
   constructor(status, body) {
     super(body?.error ?? `Der Server hat unerwartet geantwortet (${status}).`)
-    Object.assign(this, { status, code: body?.code, fields: body?.fields ?? {} })
+    Object.assign(this, { status, code: body?.code, fields: body?.fields ?? {}, count: body?.count })
   }
 }
 

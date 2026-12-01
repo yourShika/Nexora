@@ -422,7 +422,7 @@ fn api_url(server: &str, path: &str) -> Result<url::Url, String> {
     let url = url::Url::parse(&format!("{server}{path}")).map_err(|_| "Ungültiger Pfad")?;
     let base = url::Url::parse(server).map_err(|_| "Die Adresse ist ungültig")?;
     let rest = url.path().strip_prefix(base.path().trim_end_matches('/')).unwrap_or_default();
-    let allowed = ["/api/notebooks", "/api/people", "/api/devices"].iter().any(|p| rest.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with('/')));
+    let allowed = ["/api/notebooks", "/api/people", "/api/devices", "/api/errors"].iter().any(|p| rest.strip_prefix(p).is_some_and(|r| r.is_empty() || r.starts_with('/')));
     if url.origin() != base.origin() || !path.starts_with('/') || !allowed {
         return Err("Ungültiger Pfad".into());
     }

@@ -29,7 +29,7 @@ export async function sendMail(smtp, { to, subject, text, html }) {
     await transport.sendMail({ from: { name: 'Nexora', address: smtp.from }, to: { name: '', address: to }, subject, text, html })
   } catch (e) {
     console.error('Mailversand fehlgeschlagen:', e.code, e.message)
-    throw new Error(REASONS[e.code] ?? 'Die Mail wurde nicht verschickt. Details stehen in der Ausgabe des Containers.')
+    throw new Error(REASONS[e.code] ?? 'Die Mail wurde nicht verschickt. Details stehen in der Ausgabe des Containers.', { cause: e })
   } finally {
     transport.close()
   }

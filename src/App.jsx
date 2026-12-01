@@ -62,7 +62,10 @@ import { buildExport, decodeText, importedPage, packNotebook, safeName, unpackNo
 import { IMAGE, planImport } from './interop.js'
 import { syncVault } from './obsidian.js'
 import ShareDialog from './Share.jsx'
-import { membersOf, refreshMembers, useAssigned, useMembers, useTeam } from './team.js'
+import { membersOf, refreshMembers, team as teamServer, useAssigned, useMembers, useTeam } from './team.js'
+import ErrorBoundary from './ErrorBoundary.jsx'
+import { note } from './errorlog.js'
+import { sendErrors } from './errorsend.js'
 import { setLinkData } from './Links.jsx'
 import { AppContext } from './ctx.js'
 
@@ -529,7 +532,7 @@ export default function App() {
     await db.setSetting(HOTKEYS.find((h) => h.id === id).setting, accel).catch(fail)
     return true
   }
-  const fail = (e) => setError(`Speichern fehlgeschlagen: ${e?.message ?? e}`)
+  const fail = (e) => (note('oberflaeche', e), setError(`Speichern fehlgeschlagen: ${e?.message ?? e}`))
   const [comments, setComments] = useState(() => new Map())
   const [commentLook, setCommentLook] = useState(COMMENT_DEFAULTS)
   const refreshComments = useCallback(() => db.commentSummary().then(setComments).catch(() => {}), [])
@@ -685,6 +688,20 @@ export default function App() {
     teamSaid.current = now
   })
   useMembers(!windowPage && team.ready, team.books)
+  // Technische Fehler an den Team-Server, wenn ein Admin das eingeschaltet hat. Klappt es nicht, beim nächsten Mal
+  useEffect(() => {
+    if (windowPage) return
+    let running = false
+    const send = async () => {
+      if (running) return
+      running = true
+      await sendErrors({ read: () => invoke('log_read'), api: teamServer.api, get: db.getSetting, set: db.setSetting }).catch(() => {})
+      running = false
+    }
+    const first = setTimeout(send, 30_000)
+    const timer = setInterval(send, 5 * 60_000)
+    return () => (clearTimeout(first), clearInterval(timer))
+  }, [])
   // Geöffnet und wirklich zu sehen ist gesehen: ein Punkt im verdeckten Fenster oder im Infobereich zählt nicht
   useEffect(() => {
     const look = () => document.hasFocus() && assigned.see(assigned.list.filter((a) => a.node === current))
@@ -2049,7 +2066,7 @@ export default function App() {
         onLockVault={lockVault}
       />}
       {/* key: jede Seite frisch; das Einblenden macht setCurrent */}
-      <main key={`${current}/${mainBump}`} data-tour="inhalt" className="page-main min-w-0 flex-1 bg-bg">{view}</main>
+      <main key={`${current}/${mainBump}`} data-tour="inhalt" className="page-main min-w-0 flex-1 bg-bg"><ErrorBoundary retry>{view}</ErrorBoundary></main>
       </div>
 
       {printing?.ask && <PrintAsk node={printing.ask} count={printing.count} mode={printing.mode} onChoose={(kids) => (kids === null ? setPrinting(null) : printPage(printing.ask, kids, printing.mode))} />}

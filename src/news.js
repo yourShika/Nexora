@@ -2,6 +2,17 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.64.0',
+    date: '2026-12-01',
+    title: 'Protokolle und Fehlerdiagnose',
+    items: [
+      '**Fehlerseite statt leerem Fenster:** Stürzt eine Ansicht ab, bleibt der Rest von Nexora bedienbar, und du kannst es noch einmal versuchen. Ist das ganze Fenster betroffen, kannst du Nexora neu laden, die Diagnose speichern oder das Fenster schließen.',
+      '**Protokoll und Diagnose:** Unter Einstellungen, Daten siehst du technische Fehler auf diesem PC. Du kannst sie löschen oder als Datei für die Fehlersuche speichern. Notizen, Titel, Namen und Dateien stehen nicht darin.',
+      '**Team-Server:** Administratoren können einschalten, dass er technische Fehler aus den Apps sammelt. Von selbst ist das aus. Person und Gerät speichert er dazu nicht. Unter Einstellungen, Daten steht, ob es an ist.',
+      '**Für Administratoren:** Die neue Seite Fehler zeigt Fehler des Servers und auf Wunsch der Apps. Das Protokoll hat einen Zeitraum und einen CSV-Export, zeigt neue Geräte und wird auf Wunsch nach einer festen Zeit gelöscht. Standard ist unbegrenzt.',
+    ],
+  },
+  {
     version: '0.63.0',
     date: '2026-12-01',
     title: 'Geräte und Übersicht',

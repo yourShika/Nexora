@@ -12,6 +12,7 @@ mod doctext;
 mod files;
 mod ocr;
 mod interop;
+mod log;
 mod mcp;
 mod onenote;
 mod outlook;
@@ -229,6 +230,10 @@ pub fn run() {
             team::team_file_download,
             team::team_file_copy,
             team::team_file_remove,
+            log::log_write,
+            log::log_read,
+            log::log_clear,
+            log::log_export,
             vault::vault_status,
             vault::vault_unlock,
             vault::vault_lock,
@@ -255,6 +260,7 @@ pub fn run() {
         .manage(clip::Picker::default())
         .manage(speech::Speech::default())
         .setup(|app| {
+            log::watch(app.handle());
             if !std::env::args().any(|a| a == "--hidden") {
                 show(app.handle());
             }

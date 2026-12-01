@@ -47,6 +47,9 @@ export function overview(db, cfg, now = new Date()) {
   const last = getSetting(db, 'backup.last')
   const space = cfg.freeSpace ?? free(cfg.dataDir)
 
+  const errors = (source) => one('SELECT COUNT(*) AS n FROM errors WHERE source = ? AND last_at >= ?', source, new Date(now - 24 * 3600e3).toISOString())
+  const [onServer, inApps] = [errors('server'), errors('app')]
+
   // Wichtigstes zuerst; page ist die Seite, auf der man es behebt
   const hints = [
     last && !last.ok && { text: `Die letzte Sicherung ist fehlgeschlagen. ${last.error}`, page: '/einstellungen' },
@@ -54,6 +57,8 @@ export function overview(db, cfg, now = new Date()) {
     backup.enabled && last?.ok && now - new Date(last.at) > LATE && { text: 'Die letzte Sicherung ist älter als zwei Tage.', page: '/einstellungen' },
     backup.enabled && !last && { text: 'Es gibt noch keine Sicherung.', page: '/einstellungen' },
     space !== null && space < LOW && { text: 'Auf dem Server sind weniger als 2 GB frei.' },
+    onServer > 0 && { text: `${onServer === 1 ? 'Ein Fehler' : `${onServer} verschiedene Fehler`} auf dem Server in den letzten 24 Stunden.`, page: '/fehler' },
+    inApps > 0 && { text: `${inApps === 1 ? 'Ein Fehler' : `${inApps} verschiedene Fehler`} in den Apps in den letzten 24 Stunden.`, page: '/fehler' },
     pending > 0 && { text: pending === 1 ? 'Eine Einladung wartet auf deine Bestätigung.' : `${pending} Einladungen warten auf deine Bestätigung.`, page: '/benutzer' },
     outdated > 0 && { text: outdated === 1 ? 'Ein Gerät nutzt eine ältere Nexora-Version.' : `${outdated} Geräte nutzen eine ältere Nexora-Version.`, page: '/benutzer' },
     !cfg.publicUrl && { text: 'NEXORA_PUBLIC_URL fehlt in der .env. Ohne sie gibt es keine Einladungen.' },

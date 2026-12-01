@@ -1,27 +1,40 @@
 // Protokoll: wer wann was geändert hat
 import { useEffect, useRef, useState } from 'react'
 import { api } from './api.js'
+import { DownloadSimple } from '@phosphor-icons/react'
 import { Button, dateTime, Field, LoadError, Loading, Note, Page } from './ui.jsx'
 
-const AREAS = [['', 'Alle Bereiche'], ['user', 'Benutzer'], ['invite', 'Einladungen'], ['notebook', 'Notizbücher'], ['settings', 'Einstellungen'], ['backup', 'Sicherung']]
+const AREAS = [['', 'Alle Bereiche'], ['user', 'Benutzer'], ['invite', 'Einladungen'], ['notebook', 'Notizbücher'], ['settings', 'Einstellungen'], ['backup', 'Sicherung'], ['audit', 'Protokoll'], ['errors', 'Fehler']]
 const ACTIONS = {
-  'user.bootstrap': 'Erster Administrator', 'user.join': 'Zugang erhalten', 'user.role': 'Rolle geändert', 'user.status': 'Zugang geändert', 'user.device': 'Gerät abgemeldet',
+  'user.bootstrap': 'Erster Administrator', 'user.join': 'Zugang erhalten', 'user.role': 'Rolle geändert', 'user.status': 'Zugang geändert', 'user.device': 'Gerät abgemeldet', 'user.signin': 'Neues Gerät',
   'invite.create': 'Einladung erstellt', 'invite.resend': 'Einladung erneut gesendet', 'invite.revoke': 'Einladung beendet',
   'invite.accept': 'Einladung angenommen', 'invite.pending': 'Einladung mit anderem Konto angenommen', 'invite.confirm': 'Einladung bestätigt',
   'notebook.create': 'Notizbuch geteilt', 'notebook.end': 'Teilen beendet', 'notebook.share': 'Recht geändert', 'notebook.owner': 'Inhaber gewechselt',
   'settings.access': 'Einstellung geändert', 'settings.smtp': 'Einstellung geändert', 'settings.backup': 'Einstellung geändert',
+  'settings.logs': 'Einstellung geändert', 'audit.cleanup': 'Alte Einträge gelöscht', 'audit.export': 'Protokoll exportiert', 'errors.clear': 'Fehler gelöscht',
   'settings.mailtest': 'Testmail', 'backup.run': 'Sicherung',
+}
+
+// Anfang des Tages in der Zeitzone des Browsers; plus zählt Tage dazu
+const dayStart = (day, plus = 0) => {
+  const [y, m, d] = day.split('-').map(Number)
+  return new Date(y, m - 1, d + plus).toISOString()
 }
 
 export default function Audit() {
   const [area, setArea] = useState('')
   const [q, setQ] = useState('')
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  const [csv, setCsv] = useState({})
   const [page, setPage] = useState(null)
   const [error, setError] = useState(null)
   const [more, setMore] = useState({})
   const current = useRef(0) // nur die neueste Anfrage zählt, ältere Antworten werden verworfen
 
-  const fetchPage = (before) => api('GET', `/api/admin/audit?${new URLSearchParams({ area, q, ...(before && { before }) })}`)
+  const filter = (extra) => new URLSearchParams({ area, q, ...(from && { from: dayStart(from) }), ...(to && { to: dayStart(to, 1) }), ...extra })
+  const filtered = area || q || from || to
+  const fetchPage = (before) => api('GET', `/api/admin/audit?${filter(before && { before })}`)
   async function load() {
     const mine = ++current.current
     setError(null)
@@ -36,7 +49,21 @@ export default function Audit() {
   useEffect(() => {
     const timer = setTimeout(load, q ? 250 : 0)
     return () => clearTimeout(timer)
-  }, [area, q])
+  }, [area, q, from, to])
+
+  async function download() {
+    setCsv({ busy: true })
+    try {
+      const { csv: text, count, more: cut } = await api('POST', `/api/admin/audit/export?${filter()}`)
+      const url = URL.createObjectURL(new Blob([text], { type: 'text/csv;charset=utf-8' }))
+      const a = document.createElement('a')
+      Object.assign(a, { href: url, download: 'nexora-protokoll.csv' }).click()
+      setTimeout(() => URL.revokeObjectURL(url), 10_000)
+      setCsv({ ok: cut ? `Die neuesten ${count} Einträge sind exportiert. Für ältere grenze den Zeitraum ein.` : count === 1 ? 'Ein Eintrag ist exportiert.' : `${count} Einträge sind exportiert.` })
+    } catch (e) {
+      setCsv({ error: e })
+    }
+  }
 
   async function loadMore() {
     const mine = current.current
@@ -52,13 +79,16 @@ export default function Audit() {
   }
 
   return (
-    <Page title="Protokoll">
+    <Page title="Protokoll" actions={<Button busy={csv.busy} onClick={download}><DownloadSimple size={16} aria-hidden /> {csv.busy ? 'Wird exportiert' : 'Als CSV exportieren'}</Button>}>
       <div className="mb-6 grid gap-4 sm:grid-cols-2">
         <Field label="Bereich" options={AREAS} value={area} onChange={(e) => setArea(e.target.value)} />
         <Field label="Suchen" type="search" autoComplete="off" value={q} onChange={(e) => setQ(e.target.value)} />
+        <Field label="Von" type="date" max={to || undefined} value={from} onChange={(e) => setFrom(e.target.value)} />
+        <Field label="Bis" type="date" min={from || undefined} value={to} onChange={(e) => setTo(e.target.value)} />
       </div>
+      {(csv.ok || csv.error) && <div className="mb-6"><Note kind={csv.error ? 'error' : 'ok'}>{csv.error?.message ?? csv.ok}</Note></div>}
       {error ? <LoadError error={error} onRetry={load} /> : !page ? <Loading rows={6} /> : page.entries.length === 0 ? (
-        <p className="text-muted">{area || q ? 'Kein Eintrag passt zu diesem Filter.' : 'Noch keine Einträge. Hier erscheinen Änderungen an Benutzern, Einladungen, Notizbuch-Rechten und Einstellungen.'}</p>
+        <p className="text-muted">{filtered ? 'Kein Eintrag passt zu diesem Filter.' : 'Noch keine Einträge. Hier erscheinen Änderungen an Benutzern, Einladungen, Notizbuch-Rechten und Einstellungen.'}</p>
       ) : (
         <>
           <ul>

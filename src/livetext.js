@@ -25,7 +25,7 @@ export const colorOf = (user) => COLORS[[...user].reduce((sum, c) => (sum * 31 +
 // Gibt null zurück, wenn sich diese Seite nicht gemeinsam bearbeiten lässt, undefined, wenn erst abgeglichen werden muss; sonst { doc, free, awareness, typed, replace, absorb, flush, close }.
 // onInfo({ writers: [{ user, name, color }], offline }) bei jeder Änderung, onSave(markdown, geändert) nach jedem Speichern,
 // onEnd(Grund) genau einmal, wenn es so nicht weitergeht: replaced | gone | free | access | level | update | reload
-export async function openLive({ sql, api, texts, notebook, node, level, onInfo = () => {}, onSave = () => {}, onEnd = () => {}, retry = RETRY }) {
+export async function openLive({ sql, api, texts, notebook, node, level, onInfo = () => {}, onSave = () => {}, onEnd = () => {}, onError = (e) => console.error('Gemeinsamer Text', e), retry = RETRY }) {
   const store = textStore(sql)
   const session = crypto.randomUUID()
   const mayWrite = level !== 'read'
@@ -74,7 +74,7 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
     if (timers[name] || ended) return
     timers[name] = setTimeout(() => {
       timers[name] = null
-      fn().catch((e) => console.error('Gemeinsamer Text', e))
+      fn().catch(onError)
     }, ms)
   }
   let waiting = 0 // seit wann etwas auf das Speichern wartet
@@ -82,7 +82,7 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
     if (ended) return
     waiting ||= Date.now()
     clearTimeout(timers.save)
-    timers.save = setTimeout(() => save().catch((e) => console.error('Gemeinsamer Text', e)), Math.max(0, Math.min(PAUSE, waiting + LATEST - Date.now())))
+    timers.save = setTimeout(() => save().catch(onError), Math.max(0, Math.min(PAUSE, waiting + LATEST - Date.now())))
   }
   const tell = () => !ended && onInfo({ writers, offline })
   const add = (update) => (outbox = outbox ? Y.mergeUpdates([outbox, update]) : update)
@@ -290,7 +290,7 @@ export async function openLive({ sql, api, texts, notebook, node, level, onInfo 
     },
     // Markdown von jetzt, auch noch nicht Gespeichertes
     markdown: () => texts.read(doc),
-    absorb: () => inOrder(absorb).catch((e) => console.error('Gemeinsamer Text', e)),
+    absorb: () => inOrder(absorb).catch(onError),
     flush: save,
     async close() {
       if (closing) return

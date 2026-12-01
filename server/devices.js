@@ -30,8 +30,10 @@ export function checkDevice(db, userId, device) {
   }
 }
 
-export function touchDevice(db, userId, device, now = new Date()) {
+export function touchDevice(db, { id: userId, name }, device, now = new Date()) {
   if (!device) return
+  const known = db.prepare('SELECT 1 FROM devices WHERE user_id = ? AND id = ?').get(userId, device.id)
+  if (!known) audit(db, { id: userId, name }, 'user.signin', name, `${device.name || 'PC ohne Namen'} neu angemeldet`)
   db.prepare(`INSERT INTO devices (user_id, id, name, version, first_seen, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?5)
     ON CONFLICT (user_id, id) DO UPDATE SET name = excluded.name, version = excluded.version, last_seen = excluded.last_seen
       WHERE ended_at IS NULL AND (last_seen < ?6 OR name <> excluded.name OR version <> excluded.version)`)

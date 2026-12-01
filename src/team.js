@@ -7,6 +7,7 @@ import { EMPTY, seeAssigned, takeAssigned } from './assigned.js'
 import { getSetting, setSetting, sql } from './db.js'
 import { textCodec } from './codec.js'
 import { createCodeCheck } from './codecheck.js'
+import { note } from './errorlog.js'
 import { openLive } from './livetext.js'
 import { createTeamSync } from './teamsync.js'
 import { createTexts } from './teamtext.js'
@@ -100,6 +101,8 @@ export function useTeam(main, onReport) {
           if (r.again) wait = 500
           if (alive) report.current(r)
         } catch (e) {
+          // Ohne Verbindung und bei Absagen des Servers (4xx) ist nichts kaputt
+          if (!e.offline && !(e.status < 500)) note('team', e)
           error = e.message
           wait = 30_000
         }
@@ -299,6 +302,7 @@ export function useLive(ready, book, node, { before, onSave, onReload }) {
       const opened = failures.current > 3 ? null : await openLive({
         sql, api: team.api, texts, notebook, node, level,
         onInfo: (info) => set(info),
+        onError: (e) => note('text', e),
         // Die Änderung selbst ist schon unterwegs, darum hier kein eigener Abgleich
         onSave: (md, changed) => alive && cb.current.onSave(md, changed),
         onEnd: (reason) => alive && (reason === 'update' ? set({ live: null }) : again()),
@@ -308,7 +312,7 @@ export function useLive(ready, book, node, { before, onSave, onReload }) {
       live = opened
       set({ live })
     })().catch((e) => {
-      console.error('Gemeinsamer Text', e)
+      note('text', e)
       set({ live: null })
     })
     return () => {

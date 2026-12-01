@@ -3,6 +3,7 @@ import { mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { audit, getSetting, setSetting, stamp } from './db.js'
 import { backupFiles } from './files.js'
+import { noteError } from './logs.js'
 import { read } from './settings.js'
 
 const FILE = /^nexora-\d{8}-\d{6}\.db$/ // nur eigene Sicherungen aufräumen, nie "vor-migration-…"
@@ -37,6 +38,7 @@ export function runBackup(db, dir, { now = new Date(), actor = null } = {}) {
     return last
   } catch (e) {
     console.error('Sicherung fehlgeschlagen:', e.message)
+    noteError(db, 'backup', e)
     const last = { at, ok: false, error: e.code === 'ENOSPC' || /full/i.test(e.message) ? 'Kein Speicherplatz mehr frei.' : 'Details stehen in der Ausgabe des Containers.' }
     setSetting(db, 'backup.last', last)
     audit(db, actor, 'backup.run', '', `Sicherung fehlgeschlagen: ${last.error}`)
@@ -62,6 +64,7 @@ export function startBackups(db, dir) {
       tickBackup(db, dir)
     } catch (e) {
       console.error('Sicherung nicht möglich:', e.message)
+      noteError(db, 'backup', e)
     }
   }
   tick()

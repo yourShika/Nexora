@@ -1,6 +1,6 @@
 # Nexora-Server
 
-Gemeinsamer Server für das Team. Stand 0.63.0: Anmeldung mit Microsoft, Geräteliste und Übersicht, Team-Notizbücher mit Rechten, Bildern, Anhängen, gemeinsamem Schreiben und Zuweisen, Weboberfläche für Benutzer, Rollen, Einladungen und Rechte, Mailversand, Sicherung und Protokoll. Private Notizen bleiben immer auf dem eigenen PC.
+Gemeinsamer Server für das Team. Stand 0.64.0: Anmeldung mit Microsoft, Geräteliste, Übersicht und Fehlerliste, Team-Notizbücher mit Rechten, Bildern, Anhängen, gemeinsamem Schreiben und Zuweisen, Weboberfläche für Benutzer, Rollen, Einladungen und Rechte, Mailversand, Sicherung und Protokoll. Private Notizen bleiben immer auf dem eigenen PC.
 
 Ein Container ohne eigene Datenbank daneben. Alle Daten liegen im Volume `/data`.
 
@@ -59,7 +59,12 @@ Alles Weitere stellst du in der Weboberfläche ein. Es gilt sofort und übersteh
 - **Einstellungen → E-Mail:** SMTP mit STARTTLS, TLS oder ohne Verschlüsselung. Ohne Verschlüsselung nimmt Nexora keine Anmeldedaten an. Änderst du Server, Port, Verschlüsselung oder Benutzername, musst du das Passwort neu eingeben.
 - **Einstellungen → Sicherung:** Uhrzeit, Anzahl, an oder aus, „Jetzt sichern“ (Standard: 02:00 Uhr, 14 Stück).
 - **Notizbücher:** alle sehen ihre eigenen und die mit ihnen geteilten Notizbücher. Wer ein Notizbuch verwalten darf, vergibt die Rechte für Personen und für eigene Entra-Gruppen. Administratoren sehen zusätzlich Name, Inhaber und Rechte aller Team-Notizbücher und können den Inhaber wechseln. Inhalte sehen sie nur mit eigenem Recht.
-- **Protokoll:** wer wann was geändert hat, ohne Passwörter, Links und Inhalte.
+- **Protokoll:** wer wann was geändert hat, ohne Passwörter, Links und Inhalte. Ab 0.64.0 auch neue Geräte (Person und PC-Name), mit Zeitraum und CSV-Export (höchstens 50.000 Einträge). Der Export steht im Protokoll.
+- **Fehler** (ab 0.64.0): technische Fehler des Servers und, wenn eingeschaltet, der Apps. Gespeichert sind Bereich, Fehlerart, Code, Programmstelle, Version, Anzahl und Zeiten, ohne Inhalte, Personen und Geräte. Gleiche Fehler sind zusammengefasst, je Quelle bleiben höchstens 500 verschiedene. Einzelheiten zu Serverfehlern stehen weiter in der Ausgabe des Containers. **Sie ist nicht bereinigt und kann Inhalte, Namen oder Pfade enthalten.** Begrenze deshalb den Zugriff darauf.
+- **Einstellungen → Protokolle** (ab 0.64.0):
+  - **Protokoll aufbewahren:** Standard ist unbegrenzt (0), sonst 30 bis 3650 Tage. Vor dem ersten Löschen zeigt Nexora die Anzahl und fragt nach. Danach löscht der Server stündlich, was zu alt ist, und hält das im Protokoll fest. Ältere Einträge bleiben in vorhandenen Sicherungen.
+  - **Fehler aufbewahren:** Standard sind 30 Tage seit dem letzten Auftreten. Sie werden ohne Rückfrage gelöscht.
+  - **Technische Fehler aus den Apps sammeln:** Standard ist **aus**. Gilt für Apps ab 0.64.0. Die App fragt vor jedem Senden, ob es an ist, und sendet nur Fehler seit dem Einschalten. Wie jede Anfrage ist auch der Versand angemeldet, Person und Gerät werden zu den Fehlern aber nicht gespeichert. Protokolle deines Reverse-Proxys können weitere Angaben enthalten. Frag bei Bedarf euren Datenschutz oder Betriebsrat.
 
 ### Nexora verteilen
 

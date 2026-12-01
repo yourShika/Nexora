@@ -8,6 +8,7 @@ export const DEFAULTS = {
   access: { mode: 'invited', inviteDays: 7 }, // mode: 'invited' | 'entra'
   smtp: { host: '', port: 587, security: 'starttls', user: '', from: '' }, // security: 'starttls' | 'tls' | 'none'
   backup: { enabled: true, time: '02:00', keep: 14 },
+  logs: { auditDays: 0, errorDays: 30, appErrors: false }, // auditDays 0: unbegrenzt
 }
 const SMTP_PASSWORD = 'smtp.password'
 
@@ -42,11 +43,19 @@ const CHECK = {
     if (!whole(v.keep, 1, 365)) fields.keep = 'Bitte 1 bis 365 Sicherungen angeben.'
     return [{ enabled: v.enabled, time: v.time, keep: v.keep }, fields]
   },
+  logs(v) {
+    const fields = {}
+    if (v.auditDays !== 0 && !whole(v.auditDays, 30, 3650)) fields.auditDays = 'Bitte 0 für unbegrenzt oder 30 bis 3650 Tage angeben.'
+    if (!whole(v.errorDays, 1, 365)) fields.errorDays = 'Bitte 1 bis 365 Tage angeben.'
+    if (typeof v.appErrors !== 'boolean') fields.appErrors = 'Bitte an oder aus wählen.'
+    return [{ auditDays: v.auditDays, errorDays: v.errorDays, appErrors: v.appErrors }, fields]
+  },
 }
 
 const LABELS = {
   mode: 'Zugang', inviteDays: 'Gültigkeit der Einladung', host: 'Server', port: 'Port', security: 'Verschlüsselung', user: 'Benutzername',
   from: 'Absender', enabled: 'Automatische Sicherung', time: 'Uhrzeit', keep: 'Aufbewahrung',
+  auditDays: 'Aufbewahrung des Protokolls', errorDays: 'Aufbewahrung der Fehler', appErrors: 'Fehler aus den Apps sammeln',
 }
 
 // Speichert einen Abschnitt; gibt zurück, was sich geändert hat (für das Protokoll, ohne Geheimnisse)

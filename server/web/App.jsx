@@ -1,11 +1,12 @@
 // Rahmen der Weboberfläche: Anmeldung, Einladung, Navigation nach Rolle
 import { useCallback, useEffect, useState } from 'react'
-import { ArrowClockwise, ClockCounterClockwise, DownloadSimple, Gauge, GearSix, Notebook, List, SignOut, UserCircle, UsersThree, X } from '@phosphor-icons/react'
+import { ArrowClockwise, ClockCounterClockwise, DownloadSimple, Gauge, GearSix, Notebook, List, SignOut, UserCircle, UsersThree, Warning, X } from '@phosphor-icons/react'
 import icon from '../../src-tauri/icons/icon.svg'
 import { api } from './api.js'
 import Audit from './Audit.jsx'
 import { login, logout, SignedOut, startAuth } from './auth.js'
 import Download from './Download.jsx'
+import Errors from './Errors.jsx'
 import Notebooks from './Notebooks.jsx'
 import Overview from './Overview.jsx'
 import Settings from './Settings.jsx'
@@ -22,6 +23,7 @@ const PAGES = {
   '/benutzer': ['Benutzer', UsersThree, true],
   '/einstellungen': ['Einstellungen', GearSix, true],
   '/protokoll': ['Protokoll', ClockCounterClockwise, true],
+  '/fehler': ['Fehler', Warning, true],
 }
 
 // Die Einladung steht hinter #, geht so an keinen Server und verschwindet gleich aus der Adresszeile.
@@ -92,7 +94,7 @@ export default function App({ config }) {
   const here = allowed.includes(path) ? path : allowed.includes('/uebersicht') && path === '/' ? '/uebersicht' : '/konto'
   return (
     <Shell me={me} here={here} pages={allowed} go={go}>
-      {here === '/uebersicht' ? <Overview go={go} /> : here === '/notizbuecher' ? <Notebooks me={me} /> : here === '/benutzer' ? <Users me={me} onMeChanged={enter} /> : here === '/einstellungen' ? <Settings me={me} /> : here === '/protokoll' ? <Audit /> : <Account me={me} />}
+      {here === '/uebersicht' ? <Overview go={go} /> : here === '/notizbuecher' ? <Notebooks me={me} /> : here === '/benutzer' ? <Users me={me} onMeChanged={enter} /> : here === '/einstellungen' ? <Settings me={me} /> : here === '/protokoll' ? <Audit /> : here === '/fehler' ? <Errors /> : <Account me={me} />}
     </Shell>
   )
 }

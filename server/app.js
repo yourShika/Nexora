@@ -6,11 +6,12 @@ import {
 } from './access.js'
 import { keyStore, verifyToken } from './auth.js'
 import { listBackups, runBackup } from './backup.js'
-import { audit, getSetting, tx } from './db.js'
+import { audit, getSetting, setSetting, tx } from './db.js'
 import { allDevices, checkDevice, deviceOf, endDevice, listDevices, touchDevice } from './devices.js'
 import { appDownload } from './download.js'
 import { HttpError } from './errors.js'
 import { receive, sendFile } from './files.js'
+import { auditFilter, cleanLogs, clearErrors, errorState, exportAudit, listErrors, noteError, oldAudit, SINCE, takeErrors } from './logs.js'
 import { invitationMail, sendMail } from './mail.js'
 import {
   adminNotebooks, checkPath, createNotebook, endNotebook, fileInfo, getShares, holdPage, live, members, people, pull, push, putFile, seen, setOwner, setShare, status,
@@ -79,7 +80,7 @@ export function createServer(cfg) {
     const device = deviceOf(req.headers)
     checkDevice(db, who.id, device)
     const me = enter(db, who, cfg.adminIds)
-    touchDevice(db, me.id, device)
+    touchDevice(db, me, device)
     return me
   }
   async function admin(req) {
@@ -107,6 +108,7 @@ export function createServer(cfg) {
       }
     } catch (e) {
       mailError = e.message
+      noteError(db, 'mail', e.cause ?? e, cfg.version)
       noteSent(db, id, e.message)
     }
     return { invitation: getInvitation(db, id), link, mailed, mailError }
@@ -116,6 +118,7 @@ export function createServer(cfg) {
     access: read(db, 'access'),
     smtp: publicSmtp(db),
     backup: read(db, 'backup'),
+    logs: read(db, 'logs'),
     backupLast: getSetting(db, 'backup.last'),
     backupCount: listBackups(cfg.dataDir).length,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -124,15 +127,7 @@ export function createServer(cfg) {
   })
 
   function auditPage(query) {
-    const where = []
-    const args = []
-    const area = query.get('area')
-    if (['user', 'invite', 'notebook', 'settings', 'backup'].includes(area)) (where.push('action LIKE ?'), args.push(`${area}.%`))
-    const q = (query.get('q') ?? '').trim().slice(0, 100)
-    if (q) {
-      where.push("(actor LIKE ? ESCAPE '\\' OR target LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\')")
-      args.push(...Array(3).fill(`%${q.replace(/[\\%_]/g, '\\$&')}%`))
-    }
+    const { where, args } = auditFilter(query)
     const before = Number(query.get('before'))
     if (Number.isSafeInteger(before) && before > 0) (where.push('id < ?'), args.push(before))
     const rows = db.prepare(`SELECT id, at, actor, action, target, detail FROM audit ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id DESC LIMIT ?`).all(...args, AUDIT_PAGE + 1)
@@ -167,6 +162,9 @@ export function createServer(cfg) {
     ['POST', '/api/invitations/accept', identity, ({ me, body }) => acceptInvitation(db, me, body.token)],
     ['GET', '/api/devices', user, ({ me, req }) => ({ devices: listDevices(db, me.id, deviceOf(req.headers)?.id) })],
     ['DELETE', `/api/devices/${ID}`, user, ({ me, id }) => endDevice(db, me, me.id, id)],
+    // Die App fragt immer erst, ob sie senden darf
+    ['GET', '/api/errors', user, () => errorState(db)],
+    ['POST', '/api/errors', user, ({ body }) => takeErrors(db, body.errors)],
     ['GET', '/api/people', user, ({ me }) => people(db, me)],
     ['GET', '/api/notebooks', user, ({ me }) => status(db, me)],
     ['POST', '/api/notebooks/status', user, ({ me, body, ...open }) => watchStatus(db, me, body, open)],
@@ -199,8 +197,15 @@ export function createServer(cfg) {
     ['GET', '/api/admin/settings', admin, settings],
     ['PUT', `/api/admin/settings/${ID}`, admin, ({ me, id, body }) => {
       tx(db, () => {
+        const sinceBefore = read(db, 'logs').appErrors
         const changed = save(db, id, body, cfg.secretKey)
-        if (changed.length) audit(db, me, `settings.${id}`, { access: 'Zugang', smtp: 'E-Mail', backup: 'Sicherung' }[id], `Geändert: ${changed.join(', ')}`)
+        if (changed.length) audit(db, me, `settings.${id}`, { access: 'Zugang', smtp: 'E-Mail', backup: 'Sicherung', logs: 'Protokolle' }[id], `Geändert: ${changed.join(', ')}`)
+        if (id !== 'logs') return
+        if (read(db, 'logs').appErrors && !sinceBefore) setSetting(db, SINCE, new Date().toISOString())
+        // Löscht die neue Dauer Einträge, muss die Person genau diese Zahl gesehen haben. Sonst wird nichts gespeichert
+        const count = oldAudit(db, read(db, 'logs').auditDays)
+        if (count > (Number.isSafeInteger(body.confirmed) ? body.confirmed : 0)) throw new HttpError(409, `Damit werden ${count} Einträge im Protokoll endgültig gelöscht.`, { code: 'confirm_delete', count })
+        cleanLogs(db, me)
       })
       return settings()
     }],
@@ -222,6 +227,9 @@ export function createServer(cfg) {
       return settings()
     }],
     ['GET', '/api/admin/audit', admin, ({ query }) => auditPage(query)],
+    ['POST', '/api/admin/audit/export', admin, ({ me, query }) => exportAudit(db, me, query)],
+    ['GET', '/api/admin/errors', admin, () => ({ errors: listErrors(db) })],
+    ['DELETE', '/api/admin/errors', admin, ({ me }) => clearErrors(db, me)],
   ].map(([method, path, guard, run, extra]) => ({ method, match: new RegExp(`^${path}$`), guard, run, ...extra }))
 
   return http.createServer(async (req, res) => {
@@ -245,7 +253,8 @@ export function createServer(cfg) {
       if (res.headersSent) return res.destroy()
       if (e instanceof HttpError) return send(res, e.status, { error: e.message, ...e.extra }, e.status === 413 ? { connection: 'close' } : {})
       console.error(req.method, req.url?.split('?')[0], e)
-      send(res, 500, { error: 'Auf dem Server ist ein Fehler aufgetreten. Details stehen in der Ausgabe des Containers.' })
+      noteError(db, 'api', e, cfg.version)
+      send(res, 500, { error: 'Auf dem Server ist ein Fehler aufgetreten. Administratoren finden ihn unter „Fehler“ und in der Ausgabe des Containers.' })
     }
   })
 }

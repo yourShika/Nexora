@@ -1,8 +1,7 @@
 // Einstellungen des Servers. Jeder Abschnitt speichert für sich; angezeigt wird immer der Stand vom Server
 import { useState } from 'react'
 import { api } from './api.js'
-import { Button, dateTime, Field, LoadError, Loading, Note, Page, size, useLoad } from './ui.jsx'
-
+import { Button, Confirm, dateTime, Field, LoadError, Loading, Note, Page, size, useLoad } from './ui.jsx'
 
 export default function Settings({ me }) {
   const [data, error, reload, setData] = useLoad(() => api('GET', '/api/admin/settings'))
@@ -14,6 +13,7 @@ export default function Settings({ me }) {
           <Access data={data} onSaved={setData} />
           <Mail data={data} onSaved={setData} email={me.email ?? ''} />
           <Backup data={data} onSaved={setData} />
+          <Logs data={data} onSaved={setData} />
         </div>
       )}
     </Page>
@@ -27,23 +27,27 @@ function useSection(name, initial, onSaved) {
   const [error, setError] = useState(null)
   const [saved, setSaved] = useState(false)
   const set = (key, value) => (setV((old) => ({ ...old, [key]: value })), setSaved(false))
+  async function store(extra) {
+    const data = await api('PUT', `/api/admin/settings/${name}`, { ...v, ...extra })
+    onSaved(data)
+    setV({ ...data[name], ...(name === 'smtp' && { password: '' }) })
+    setError(null)
+    setSaved(true)
+  }
   async function submit(e) {
     e.preventDefault()
     setBusy(true)
     setError(null)
     setSaved(false)
     try {
-      const data = await api('PUT', `/api/admin/settings/${name}`, v)
-      onSaved(data)
-      setV({ ...data[name], ...(name === 'smtp' && { password: '' }) })
-      setSaved(true)
+      await store()
     } catch (err) {
       setError(err)
     }
     setBusy(false)
   }
   return {
-    v, set, submit, saved,
+    v, set, submit, store, saved, error, clearError: () => setError(null),
     text: (key) => ({ value: v[key], onChange: (e) => set(key, e.target.value), error: error?.fields?.[key] }),
     // Leeres Feld bleibt leer und wird vom Server als Fehler gemeldet, nicht still zu 0
     number: (key) => ({ type: 'number', inputMode: 'numeric', value: v[key] ?? '', onChange: (e) => set(key, e.target.value === '' ? null : Number(e.target.value)), error: error?.fields?.[key] }),
@@ -157,6 +161,36 @@ function Backup({ data, onSaved }) {
         <Field label="Aufbewahren (Anzahl)" min={1} max={365} {...f.number('keep')} help="Ältere Sicherungen werden beim nächsten Lauf gelöscht." />
       </div>
       {f.footer}
+    </Section>
+  )
+}
+
+function Logs({ data, onSaved }) {
+  const f = useSection('logs', data.logs, onSaved)
+  // Der Server nennt die Zahl und löscht erst, wenn genau sie bestätigt ist
+  const ask = f.error?.code === 'confirm_delete' && f.error
+  return (
+    <Section title="Protokolle" text="Legt fest, wie lange das Protokoll der Verwaltung und die Liste der Fehler gespeichert bleiben." onSubmit={f.submit}>
+      <div className="grid gap-5 sm:grid-cols-2">
+        <Field label="Protokoll aufbewahren (Tage)" min={0} max={3650} {...f.number('auditDays')} help="0 heißt unbegrenzt, sonst 30 bis 3650. Ältere Einträge werden endgültig gelöscht. Vorher siehst du, wie viele es sind. Danach löscht der Server laufend, was zu alt wird." />
+        <Field label="Fehler aufbewahren (Tage)" min={1} max={365} {...f.number('errorDays')} help="Zählt ab dem letzten Auftreten. Ältere Fehler werden ohne Rückfrage gelöscht." />
+      </div>
+      <div className="grid gap-1.5">
+        <label className="flex min-h-9 items-center gap-3 font-medium">
+          <input type="checkbox" aria-describedby="app-fehler" checked={f.v.appErrors} onChange={(e) => f.set('appErrors', e.target.checked)} className="size-4 accent-[var(--accent)]" />
+          Technische Fehler aus den Apps sammeln
+        </label>
+        <p id="app-fehler" className="max-w-[65ch] text-muted">
+          Gilt für alle angemeldeten Apps ab 0.64.0. Sie senden Fehlerart, Programmstelle und Version, aber keine Inhalte, Namen oder Dateien. Person und Gerät speichert der Server dazu nicht. In der App steht, ob das an ist. Frag bei Bedarf euren Datenschutz oder Betriebsrat.
+        </p>
+      </div>
+      {ask ? <div><Button type="submit" kind="primary">Speichern</Button></div> : f.footer}
+      {ask && (
+        <Confirm
+          title="Alte Einträge löschen" text={`Beim Speichern ${ask.count === 1 ? 'wird ein Eintrag' : `werden ${ask.count} Einträge`} im Protokoll endgültig gelöscht. Das lässt sich nicht rückgängig machen. Exportiere sie vorher als CSV, wenn du sie noch brauchst.`}
+          action="Speichern und löschen" danger run={() => f.store({ confirmed: ask.count })} onClose={f.clearError}
+        />
+      )}
     </Section>
   )
 }

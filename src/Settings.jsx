@@ -12,6 +12,7 @@ import { addOwnWord, loadWriting, onWritingChange, removeNever, removeOwnWord, s
 import { BACKUP_DEFAULTS, loadBackupSettings } from './backup.js'
 import { deleteImages, unusedImages } from './images.js'
 import { shells } from './runner.js'
+import { saveDiagnosis } from './errorlog.js'
 import { team } from './team.js'
 import { useApp } from './ctx.js'
 import { vault } from './Vault.jsx'
@@ -166,6 +167,72 @@ function RunbookSection() {
         {!list.includes('pwsh') && <span className="text-xs text-faint">nicht installiert</span>}
       </label>
     </section>
+  )
+}
+
+// Protokoll dieses PCs: ansehen, als Datei speichern, löschen. Dazu, ob der Team-Server Fehler sammelt
+function Diagnose() {
+  const [list, setList] = useState(null)
+  const [collects, setCollects] = useState(null) // null: nicht bekannt
+  const [message, setMessage] = useState(null)
+  const failed = (e) => setMessage({ error: true, text: String(e?.message ?? e) })
+  const load = () => invoke('log_read').then((l) => setList(l.sort((a, b) => b.at - a.at)), (e) => (setList([]), failed(e)))
+  useEffect(() => {
+    load()
+    team.api('GET', '/api/errors').then((r) => setCollects(r.enabled), () => {})
+  }, [])
+  async function exportFile() {
+    setMessage(null)
+    try {
+      const text = await saveDiagnosis()
+      if (text) setMessage({ text })
+    } catch (e) {
+      failed(e)
+    }
+  }
+  async function clear() {
+    setMessage(null)
+    try {
+      await invoke('log_clear')
+      await load()
+      setMessage({ text: 'Das Protokoll ist gelöscht.' })
+    } catch (e) {
+      failed(e)
+    }
+  }
+  return (
+    <div className="mt-8">
+      <h3 className="mb-1 font-medium">Protokoll und Diagnose</h3>
+      <p className="mb-2 text-muted">
+        Technische Fehler werden auf diesem PC gespeichert, höchstens etwa 2 MB. Darin stehen Zeit, Version, Bereich, Fehlerart und Programmstelle, aber keine Notizen, Titel, Namen oder Dateien.
+      </p>
+      <p className="mb-3 text-muted">
+        {collects === null ? 'Ob dein Team-Server Fehler sammelt, ist gerade nicht bekannt. Nexora fragt ihn vor jedem Senden.'
+          : collects ? 'Dein Team-Server sammelt diese technischen Fehler. Das hat eure Verwaltung eingeschaltet. Person und Gerät speichert er dazu nicht.'
+            : 'Dein Team-Server sammelt keine Fehler. Es wird nichts gesendet.'}
+      </p>
+      {!list ? <p className="text-sm text-muted">Wird geladen …</p> : list.length === 0 ? <p className="text-sm text-muted">Es gibt keine Einträge.</p> : (
+        <>
+          <details className="mb-3">
+            <summary className="cursor-pointer">{list.length === 1 ? 'Ein Eintrag' : `${list.length} Einträge`} ansehen{list.length > 50 && ' (die neuesten 50)'}</summary>
+            <ul className="mt-2 max-h-80 divide-y divide-line overflow-y-auto rounded-md border border-line px-3 text-sm">
+              {list.slice(0, 50).map((e, i) => (
+                <li key={i} className="py-2">
+                  <p className="break-words">{new Date(e.at).toLocaleString('de-DE')}, {[e.area, e.kind, e.code].filter(Boolean).join(' ')}, Nexora {e.version}</p>
+                  {e.message && <p className="break-words text-muted">{e.message}</p>}
+                  {e.place && <p className="break-all font-mono text-xs text-muted">{e.place}</p>}
+                </li>
+              ))}
+            </ul>
+          </details>
+          <div className="flex flex-wrap items-center gap-2">
+            <button onClick={exportFile} className="rounded-md border border-line px-3 py-1.5 hover:bg-hover">Diagnose speichern</button>
+            <ConfirmButton label="Löschen" onConfirm={clear} />
+          </div>
+        </>
+      )}
+      {message && <p role={message.error ? 'alert' : 'status'} className={`mt-2 text-sm ${message.error ? 'text-danger' : 'text-muted'}`}>{message.text}</p>}
+    </div>
   )
 }
 
@@ -494,7 +561,7 @@ const CATEGORIES = [
   { id: 'sicherung', label: 'Sicherung', icon: ClockCounterClockwise, keys: 'backup sichern ordner netzlaufwerk' },
   { id: 'runbooks', label: 'Runbooks', icon: TerminalWindow, keys: 'powershell skript ausführen code cmd python admin' },
   { id: 'updates', label: 'Updates', icon: ArrowCircleUp, keys: 'version aktualisieren neue version' },
-  { id: 'daten', label: 'Daten', icon: Database, keys: 'ordner export markdown bilder speicherort ungenutzt' },
+  { id: 'daten', label: 'Daten', icon: Database, keys: 'ordner export markdown bilder speicherort ungenutzt protokoll diagnose fehler log absturz' },
 ]
 const norm = (s) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase()
 
@@ -712,6 +779,7 @@ export default function Settings({ hotkeys, hotkeyBusy, onHotkey, backup, onBack
         </p>
         <ImageCleanup />
         <ExportAll />
+        <Diagnose />
       </section>
     ),
   }

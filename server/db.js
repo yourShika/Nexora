@@ -92,6 +92,14 @@ const MIGRATIONS = [
      user_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, version TEXT NOT NULL,
      first_seen TEXT NOT NULL, last_seen TEXT NOT NULL, ended_at TEXT, PRIMARY KEY (user_id, id)
    );`,
+  // Fehler von Server und Apps, gleiche zusammengefasst (siehe logs.js). Bewusst ohne Person, Gerät und Inhalte
+  `CREATE TABLE errors (
+     id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL CHECK (source IN ('server', 'app')), area TEXT NOT NULL,
+     kind TEXT NOT NULL, code TEXT NOT NULL, message TEXT NOT NULL, place TEXT NOT NULL, version TEXT NOT NULL,
+     count INTEGER NOT NULL, first_at TEXT NOT NULL, last_at TEXT NOT NULL,
+     UNIQUE (source, area, kind, code, message, place, version)
+   );
+   CREATE INDEX audit_time ON audit (at);`,
 ]
 
 // Ortszeit für Dateinamen: JJJJMMTT-HHMMSS
