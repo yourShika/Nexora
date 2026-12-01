@@ -2,6 +2,16 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.65.2',
+    date: '2026-12-01',
+    title: 'Nummern und Einstellungen',
+    items: [
+      '**Nummern in Listen, behoben:** Legen mehrere Fenster, MCP und der Abgleich mit Obsidian auf einem PC gleichzeitig Punkte an, bekommt jeder eine eigene Nummer. Auch Strg+Z an den Einstellungen einer Liste führt nicht mehr zu doppelten Nummern. Nummern von Punkten im Papierkorb werden nicht neu vergeben, deshalb können Lücken entstehen.',
+      '**Obsidian, behoben:** Wurde ein Listenpunkt in Nexora und in Obsidian geändert, hatte seine Kopie dieselbe Nummer. Jetzt bekommt sie eine eigene.',
+      '**Abgleich und MCP, behoben:** OneNote, Obsidian und MCP überschreiben nicht mehr, was du an anderen Feldern oder Einstellungen gleichzeitig änderst. Löst du die Verbindung zu OneNote während des Abgleichs, bleibt sie gelöst. Auch Zurückschreiben bleibt so, wie du es einstellst.',
+    ],
+  },
+  {
     version: '0.65.1',
     date: '2026-12-01',
     title: 'Fehlerbehebungen',

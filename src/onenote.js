@@ -352,7 +352,7 @@ export async function syncNotebook(nb, all, api) {
       sec = await api.create('section', home, s.name, { config: conf })
       if (s.color) await api.update(sec.id, { color: s.color })
     }    else if (sec.title !== s.name || sec.parent_id !== home || (sec.color ?? null) !== s.color || !!link(sec).locked !== s.locked)
-      await api.update(sec.id, { title: s.name, parent_id: home, color: s.color, config: { ...sec.config, ...conf } })
+      await api.update(sec.id, { title: s.name, parent_id: home, color: s.color, config: { ...sec.config, ...conf } }, sec)
     if (s.locked) {
       report.gesperrt++
       continue
@@ -367,7 +367,7 @@ export async function syncNotebook(nb, all, api) {
       if (source && api.written?.has(node?.id)) {
         // gerade eben von Nexora geschrieben, und OneNote zeigt schon etwas anderes: hat OneNote die Änderung verworfen,
         // gilt weiter die Nexora-Fassung und geht beim nächsten Abgleich noch einmal hin (statt sie hier zu ersetzen)
-        await api.update(node.id, { config: { ...node.config, onenote: { ...link(node), version: p.version, hash: '' } } })
+        await api.update(node.id, { config: { ...node.config, onenote: { ...link(node), version: p.version, hash: '' } } }, node)
         report.nochmal = (report.nochmal ?? 0) + 1
       } else if (source) {
         step('Seiten werden übernommen', ++done, stale.length)
@@ -385,13 +385,13 @@ export async function syncNotebook(nb, all, api) {
           report.neu++
         } else if (hash(old) === link(node).hash || (link(node).conv ?? 1) < REPAIR) {
           await api.snapshot(node.id)
-          await api.update(node.id, { title: p.name, body, parent_id: link(node).loose ? node.parent_id : parent, config: fresh, ...(write ? { locked: 0 } : {}) })
+          await api.update(node.id, { title: p.name, body, parent_id: link(node).loose ? node.parent_id : parent, config: fresh, ...(write ? { locked: 0 } : {}) }, node)
           report.touched.push(node.id)
           report.geaendert++
         } else {
           const copy = await api.create('page', parent, `${p.name} (OneNote-Fassung vom ${day})`, { config: { onenote: { copyOf: p.id } } })
           await api.update(copy.id, { body: page.body, locked: 1 })
-          await api.update(node.id, { config: { ...node.config, onenote: { ...link(node), version: p.version, conv: CONVERT } } })
+          await api.update(node.id, { config: { ...node.config, onenote: { ...link(node), version: p.version, conv: CONVERT } } }, node)
           report.konflikte++
         }
       } else if (node.parent_id !== parent && !link(node).loose) {
@@ -403,7 +403,9 @@ export async function syncNotebook(nb, all, api) {
   }
   const seen = new Set(pages.map((p) => p.id))
   report.fehlt = [...known.values()].filter((n) => n.kind === 'page' && !seen.has(link(n).id) && isBelow(all, n, nb.id)).length
-  await api.update(nb.id, { config: { ...nb.config, onenote: { ...link(nb), synced: new Date().toISOString() } } })
+  // Der Abgleich dauert: inzwischen gelöste oder umgestellte Verbindungen nicht mit dem alten Stand überschreiben
+  const now = (await api.all()).find((n) => n.id === nb.id)
+  if (link(now)?.id) await api.update(nb.id, { config: { ...now.config, onenote: { ...link(now), synced: new Date().toISOString() } } }, now)
   return report
 }
 

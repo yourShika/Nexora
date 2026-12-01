@@ -19,13 +19,6 @@ export function pick(selected, order, id, { last, range } = {}) {
   return next
 }
 
-// Nächste freie Nummer, solange der neue Stand der Liste noch nicht da ist. taken: Liste → nächste Nummer
-export function takeNumber(taken, listId, nextNr) {
-  const nr = Math.max(nextNr, taken.get(listId) ?? 0)
-  taken.set(listId, nr + 1)
-  return nr
-}
-
 // Windows-Meldungen durch Regeln beim gemeinsamen Ändern, je [Titel, Text]: eine wie immer, mehrere als eine
 export const oneMessage = (list) =>
   list.length < 2 ? list[0] ?? null : ['Nexora', `${list.length} Meldungen durch Regeln. Einzelheiten stehen im Verlauf der Punkte.`]

@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { bulkChanges, bulkFields, oneMessage, pick, takeNumber } from './bulk.js'
+import { bulkChanges, bulkFields, oneMessage, pick } from './bulk.js'
 import { lopConfig } from './fields.js'
 import { findHits, MAX_HITS } from './find.js'
 import { createInOrder, readSettled } from './inorder.js'
@@ -67,12 +67,6 @@ test('Auswählen: einzeln, mit Umschalt der ganze Bereich in beide Richtungen, a
   assert.deepEqual(ids(new Set(order), order, 'c', { last: 'b', range: true }), ['a', 'd'])
   // Der zuletzt angeklickte Punkt ist nicht mehr zu sehen: nur der eine
   assert.deepEqual(ids(new Set(), order, 'c', { last: 'weg', range: true }), ['c'])
-})
-
-test('Nummern: mehrere auf einmal sind verschieden, je Liste eigene, ein neuerer Stand der Liste gilt', () => {
-  const taken = new Map()
-  assert.deepEqual([takeNumber(taken, 'x', 7), takeNumber(taken, 'x', 7), takeNumber(taken, 'y', 1), takeNumber(taken, 'x', 7)], [7, 8, 1, 9])
-  assert.equal(takeNumber(taken, 'x', 20), 20)
 })
 
 test('Speichern: am selben Eintrag gewinnt immer die letzte Änderung, auch wenn die erste langsamer ist oder scheitert', async () => {

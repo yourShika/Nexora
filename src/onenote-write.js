@@ -362,7 +362,7 @@ export async function pushNotebook(nb, all, api) {
   const copies = new Set(mine.map((n) => link(n)?.copyOf).filter(Boolean))
   // `all` gleich mitführen, damit das Einlesen danach den neuen Stand sieht
   const save = async (node, patch) => {
-    await api.update(node.id, patch)
+    await api.update(node.id, patch, node)
     Object.assign(node, patch)
     if ('body' in patch) report.touched.push(node.id)
   }

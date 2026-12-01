@@ -4,7 +4,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { commentTrace, taskCount, today } from './fields.js'
 import { searchText } from './free.js'
 import { createInOrder, readSettled } from './inorder.js'
-import { encode, nodeSets } from './nodewrite.js'
+import { encode, nodeSets, reserveSql } from './nodewrite.js'
 import { norm } from './searchquery.js'
 
 let conn
@@ -85,6 +85,18 @@ export async function create(kind, parentId, title = '', extra = {}) {
 const inOrder = createInOrder()
 // base: der Eintrag, wie er vor der Änderung war. Damit werden von props und config nur geänderte Felder geschrieben (nodewrite.js)
 export const update = (id, fields, base) => inOrder(id, () => writeNode(id, fields, base))
+// Die nächsten count Nummern einer Liste vergeben, gibt die erste zurück
+export const reserveNumbers = (listId, count = 1) => inOrder(listId, async () => {
+  const c = await db()
+  const [row] = await c.select(reserveSql(` AND NOT ${READ_ONLY('$1')}`), [listId, count, now()])
+  if (!row) {
+    await denyReadOnly(c, listId)
+    throw new Error('Die Liste wurde nicht gefunden.')
+  }
+  wrote()
+  changed()
+  return row.first
+})
 // Wie allNodes(), aber mit allem, was dieses Fenster gerade noch speichert
 export const freshNodes = () => readSettled(inOrder, allNodes)
 

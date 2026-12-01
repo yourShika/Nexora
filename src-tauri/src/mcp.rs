@@ -253,9 +253,9 @@ fn call_tool(path: &Path, name: &str, args: &Value) -> Result<Value, String> {
         "read_page" => read_page(&db, r, args),
         "list_items" => list_items(&db, r, args),
         "create_page" => create_page(&db, r, args),
-        "create_item" => create_item(&db, r, args),
-        "update_page" => update_node(&db, r, args, "page"),
-        _ => update_node(&db, r, args, "row"),
+        "create_item" => locked(&db, || create_item(&db, r, args)),
+        "update_page" => locked(&db, || update_node(&db, r, args, "page")),
+        _ => locked(&db, || update_node(&db, r, args, "row")),
     }
 }
 
@@ -677,6 +677,14 @@ fn add_tags(list: &mut Node, tags: &Value) {
     }
 }
 
+// Schreibsperre schon beim Lesen: sonst überschreibt MCP, was die App seitdem geändert hat, oder vergibt eine Nummer doppelt
+fn locked(db: &Connection, f: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+    db.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
+    let done = f();
+    db.execute_batch(if done.is_ok() { "COMMIT" } else { "ROLLBACK" }).map_err(|e| e.to_string())?;
+    done
+}
+
 fn create_item(db: &Connection, r: Rights, args: &Value) -> Result<Value, String> {
     input_ok(args)?;
     let mut list = list_of(db, r, text_arg(args, "list_id")?)?;
@@ -692,18 +700,22 @@ fn create_item(db: &Connection, r: Rights, args: &Value) -> Result<Value, String
     apply_fields(&mut list, &mut props, &args["fields"])?;
     let mut nr = None;
     if fields.iter().any(|f| f["type"] == "nr") {
-        let next = list.config["nextNr"].as_i64().unwrap_or(1);
+        // Wie reserveSql in nodewrite.js: auch schon vergebene Nummern zählen, samt Papierkorb
+        let used: i64 = db
+            .query_row(
+                "SELECT COALESCE(MAX(CASE WHEN json_valid(props) THEN CAST(json_extract(props, '$.nr') AS INTEGER) END), 0) FROM nodes WHERE parent_id = ?1 AND kind = 'row'",
+                [&list.id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let next = list.config["nextNr"].as_i64().unwrap_or(1).max(used + 1);
         props.insert("nr".into(), json!(next));
         list.config["nextNr"] = json!(next + 1);
         nr = Some(shown(&json!({ "type": "nr" }), &json!(next), &list));
     }
     let id = new_id();
-    db.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
-    let done = insert_node(db, &id, &list.id, "row", title, args["body"].as_str().unwrap_or_default(), Some(Value::Object(props).to_string())).and_then(|_| {
-        db.execute("UPDATE nodes SET config = ?1 WHERE id = ?2", params![list.config.to_string(), list.id]).map(|_| ()).map_err(|e| e.to_string())
-    });
-    db.execute_batch(if done.is_ok() { "COMMIT" } else { "ROLLBACK" }).map_err(|e| e.to_string())?;
-    done?;
+    insert_node(db, &id, &list.id, "row", title, args["body"].as_str().unwrap_or_default(), Some(Value::Object(props).to_string()))?;
+    db.execute("UPDATE nodes SET config = ?1 WHERE id = ?2", params![list.config.to_string(), list.id]).map_err(|e| e.to_string())?;
     Ok(json!({ "id": id, "nr": nr, "created": true }))
 }
 
@@ -756,20 +768,15 @@ fn update_node(db: &Connection, r: Rights, args: &Value, kind: &str) -> Result<V
     if changed.is_empty() {
         return Err("Nichts zu ändern: title, body, append oder fields angeben".into());
     }
-    db.execute_batch("BEGIN IMMEDIATE").map_err(|e| e.to_string())?;
-    let done = db
-        .execute(
+    db.execute(
             "UPDATE nodes SET title = ?1, body = ?2, props = ?3, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?4",
             params![title, body, if node.kind == "row" { Some(Value::Object(props).to_string()) } else { None }, id],
         )
-        .map_err(|e| e.to_string())
-        .and_then(|_| match list.as_ref().filter(|l| l.kind == "database") {
-            Some(l) => db.execute("UPDATE nodes SET config = ?1 WHERE id = ?2", params![l.config.to_string(), l.id]).map(|_| ()).map_err(|e| e.to_string()),
-            None => Ok(()),
-        })
-        .and_then(|_| note(db, id, &format!("Über MCP geändert: {}", changed.join(", "))));
-    db.execute_batch(if done.is_ok() { "COMMIT" } else { "ROLLBACK" }).map_err(|e| e.to_string())?;
-    done?;
+        .map_err(|e| e.to_string())?;
+    if let Some(l) = list.as_ref().filter(|l| l.kind == "database") {
+        db.execute("UPDATE nodes SET config = ?1 WHERE id = ?2", params![l.config.to_string(), l.id]).map_err(|e| e.to_string())?;
+    }
+    note(db, id, &format!("Über MCP geändert: {}", changed.join(", ")))?;
     Ok(json!({ "id": id, "changed": changed }))
 }
 
@@ -999,6 +1006,24 @@ Mehr', 3);
         assert_eq!(v["fields"][4]["options"][0], "neu", "neuer Tag steht in der Liste");
         let (_, v) = call(&mut s, "create_item", json!({ "list_id": "lst", "title": "Zweiter" }));
         assert_eq!(v["nr"], "LOP-008", "Zähler läuft weiter");
+
+        // Zähler zurückgesetzt (Strg+Z) und Nummer 8 im Papierkorb: trotzdem nicht doppelt
+        let db = Connection::open(&f.path).unwrap();
+        db.execute_batch("UPDATE nodes SET config = json_set(config, '$.nextNr', 2) WHERE id = 'lst'; UPDATE nodes SET deleted_at = 'x' WHERE title = 'Zweiter'").unwrap();
+        let (_, v) = call(&mut s, "create_item", json!({ "list_id": "lst", "title": "Dritter" }));
+        assert_eq!(v["nr"], "LOP-009");
+
+        // Vergibt die App gerade eine Nummer, wartet MCP und liest erst danach
+        db.execute_batch("BEGIN IMMEDIATE; UPDATE nodes SET config = json_set(config, '$.nextNr', 20, '$.neu', 1) WHERE id = 'lst'").unwrap();
+        let app = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            db.execute_batch("COMMIT").unwrap();
+        });
+        let (_, v) = call(&mut s, "create_item", json!({ "list_id": "lst", "title": "Vierter" }));
+        app.join().unwrap();
+        assert_eq!(v["nr"], "LOP-020");
+        let kept: i64 = Connection::open(&f.path).unwrap().query_row("SELECT json_extract(config, '$.neu') FROM nodes WHERE id = 'lst'", [], |r| r.get(0)).unwrap();
+        assert_eq!(kept, 1, "Einstellung der App bleibt");
 
         let (err, text) = call(&mut s, "create_item", json!({ "list_id": "lst", "title": "x", "fields": { "Priorität": "Mega" } }));
         assert!(err);

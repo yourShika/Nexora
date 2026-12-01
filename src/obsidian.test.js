@@ -33,9 +33,16 @@ function world() {
       bodies.set(n.id, '')
       return { ...n }
     },
-    update: async (id, f) => {
+    reserve: async (id) => {
+      const n = nodes.find((x) => x.id === id)
+      n.config = { ...n.config, nextNr: n.config.nextNr + 1 }
+      return n.config.nextNr - 1
+    },
+    update: async (id, f, base) => {
       const n = nodes.find((x) => x.id === id)
       if ('body' in f) bodies.set(id, f.body)
+      // Wie nodewrite.js: mit base nur geänderte Felder von props und config
+      for (const k of ['props', 'config']) if (f[k] && base?.[k]) f = { ...f, [k]: { ...n[k], ...Object.fromEntries(Object.entries(f[k]).filter(([x, v]) => JSON.stringify(v) !== JSON.stringify(base[k][x]))) } }
       Object.assign(n, Object.fromEntries(Object.entries(f).filter(([k]) => k !== 'body')), { updated_at: `t${++clock}` })
     },
     loadBody: async (id) => bodies.get(id) ?? '',
@@ -158,6 +165,36 @@ test('Nexora-Notizbuch in leeren Ordner, Listen mit Feldern in beide Richtungen'
   await w.api.update(one.id, { body: 'Notiz dazu' })
   await sync()
   assert.match(w.disk.get('Aufgaben/Punkt eins.md').text, /Status: "Erledigt"\n(.*\n)*Quelle: Obsidian\n---\n\nNotiz dazu\n$/)
+
+  // Ein anderes Fenster ändert den Punkt und die Verbindung, während der Abgleich läuft: beides bleibt
+  w.put('Aufgaben/Punkt eins.md', w.disk.get('Aufgaben/Punkt eins.md').text.replace('Status: "Erledigt"', 'Status: "Offen"'))
+  const all = w.api.all
+  let calls = 0
+  w.api.all = async () => {
+    const list = await all()
+    if (++calls === 1) {
+      const row = w.nodes.find((n) => n.id === one.id)
+      row.props = { ...row.props, due: '2026-12-24' }
+    } else if (calls === 2) {
+      // Das Notizbuch liest der Abgleich vor dem Schreiben noch einmal
+      const book = w.nodes.find((n) => n.id === nb.id)
+      book.config = { ...book.config, anderes: 1 }
+    }
+    return list
+  }
+  await sync()
+  w.api.all = all
+  assert.deepEqual((({ status, due }) => [status, due])(w.nodes.find((n) => n.id === one.id).props), ['offen', '2026-12-24'])
+  assert.equal(w.nodes.find((n) => n.id === nb.id).config.anderes, 1)
+  await sync()
+
+  // In beiden geändert: die Kopie bekommt eine eigene Nummer
+  const before = w.nodes.find((n) => n.id === db.id).config.nextNr
+  await w.api.update(one.id, { body: 'aus Nexora' })
+  w.put('Aufgaben/Punkt eins.md', w.disk.get('Aufgaben/Punkt eins.md').text.replace('Notiz dazu', 'aus Obsidian'))
+  assert.equal((await sync()).konflikte, 1)
+  assert.deepEqual(w.nodes.filter((n) => n.title.startsWith('Punkt eins')).map((n) => n.props.nr), [1, before])
+  w.nodes.find((n) => n.id === db.id).config.nextNr = before // die Prüfungen unten gehen von der alten Nummer aus
 
   // neuer Punkt aus Obsidian bekommt die nächste Nummer
   w.put('Aufgaben/Neu aus Obsidian.md', '---\nStatus: In Arbeit\nFällig: 2026-11-20\n---\nText')

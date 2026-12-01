@@ -1,7 +1,10 @@
 import { test } from 'node:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
-import { nodeSets } from './nodewrite.js'
+import { nodeSets, reserveSql } from './nodewrite.js'
 
 // Wie db.js: $1, $2, … und jeder Parameter muss benutzt werden
 function store(props, config = null) {
@@ -69,4 +72,37 @@ test('Nichts geändert: keine Anweisung. Schlüssel, die SQLite nicht sicher fin
   assert.equal(write({ props: { b: { c: 1 }, a: [1] } }, { props: { a: [1], b: { c: 1 } } }), 0)
   write({ props: { a: [1], 'x"y': 2 } }, { props: { a: [1], b: { c: 1 } } })
   assert.deepEqual(read().props, { a: [1], 'x"y': 2 })
+})
+
+const LIST = "CREATE TABLE nodes (id TEXT, parent_id TEXT, kind TEXT, props TEXT, config TEXT, updated_at TEXT, deleted_at TEXT); INSERT INTO nodes (id, kind, config) VALUES ('l', 'database', '{\"nextNr\":7,\"prefix\":\"LOP\"}')"
+// Das SQL-Plugin übergibt jede Zahl als Kommazahl. node:sqlite macht das bei JS-Zahlen genauso
+const reserve = (db, count = 1, guard) => db.prepare(reserveSql(guard)).get({ $1: 'l', $2: count, $3: 'jetzt' })?.first
+
+test('Nummern reservieren: ganze Zahlen, mehrere auf einmal, vergebene zählen mit, auch im Papierkorb', () => {
+  const db = new DatabaseSync(':memory:')
+  db.exec(LIST)
+  const config = () => db.prepare("SELECT config FROM nodes WHERE id = 'l'").get().config
+  assert.deepEqual([reserve(db), reserve(db, 3), reserve(db)], [7, 8, 11])
+  assert.equal(config(), '{"nextNr":12,"prefix":"LOP"}') // nicht 12.0
+  // Strg+Z hat den Zähler zurückgesetzt, Punkt 12 liegt im Papierkorb, ein anderer hat kaputte Felder
+  db.exec("INSERT INTO nodes VALUES ('a', 'l', 'row', '{\"nr\":12}', NULL, NULL, 'x'), ('b', 'l', 'row', 'kaputt', NULL, NULL, NULL), ('c', 'andere', 'row', '{\"nr\":99}', NULL, NULL, NULL)")
+  db.exec("UPDATE nodes SET config = json_set(config, '$.nextNr', 3) WHERE id = 'l'")
+  assert.deepEqual([reserve(db), reserve(db)], [13, 14])
+  // Kein Schreibrecht oder keine Liste: nichts vergeben, nichts geändert
+  assert.equal(reserve(db, 1, ' AND 0'), undefined)
+  db.exec("UPDATE nodes SET config = '{}' WHERE id = 'l'")
+  assert.equal(reserve(db), 13) // ohne Zähler zählen die vorhandenen Punkte
+  db.exec("UPDATE nodes SET kind = 'page' WHERE id = 'l'")
+  assert.equal(reserve(db), undefined)
+})
+
+test('Nummern reservieren: zwei Verbindungen abwechselnd bekommen nie dieselbe', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'nexora-nr-'))
+  const file = join(dir, 'x.db')
+  const [a, b] = [new DatabaseSync(file), new DatabaseSync(file)]
+  t.after(() => (a.close(), b.close(), rmSync(dir, { recursive: true, force: true })))
+  a.exec(LIST)
+  const got = Array.from({ length: 20 }, (_, i) => reserve(i % 3 ? a : b, 1 + (i % 2)))
+  assert.equal(new Set(got).size, 20)
+  assert.ok(got.every((x, i) => !i || x === got[i - 1] + 1 + ((i - 1) % 2)))
 })

@@ -23,6 +23,16 @@ function merged(column, before, after, param) {
   return sql
 }
 
+// Nummern einer Liste reservieren: $1 Liste, $2 Anzahl, $3 Zeit; liefert first. Lesen und Hochzählen in einer Anweisung,
+// damit Fenster, MCP und Abgleich nie dieselbe Nummer bekommen. Vergebene Nummern zählen mit, auch im Papierkorb:
+// Strg+Z an den Einstellungen kann den Zähler zurücksetzen. CAST, weil das SQL-Plugin jede Zahl als Kommazahl übergibt
+const number = (column, path) => `CASE WHEN json_valid(${column}) THEN CAST(json_extract(${column}, '${path}') AS INTEGER) END`
+export const reserveSql = (guard = '') => `UPDATE nodes SET updated_at = $3, config = json_set(config, '$.nextNr', CAST($2 AS INTEGER) + MAX(
+  COALESCE(${number('config', '$.nextNr')}, 1),
+  1 + COALESCE((SELECT MAX(${number('r.props', '$.nr')}) FROM nodes r WHERE r.parent_id = nodes.id AND r.kind = 'row'), 0)))
+  WHERE id = $1 AND kind = 'database' AND json_valid(config)${guard}
+  RETURNING json_extract(config, '$.nextNr') - CAST($2 AS INTEGER) AS first`
+
 // Gibt { sets, args, at } zurück; at: Spalte → Parameter ihres Werts. Weitere Parameter einfach an args anhängen
 export function nodeSets(fields, base) {
   const args = []

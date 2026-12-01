@@ -278,7 +278,7 @@ export async function syncVault(nbId, api) {
     } else if (alive.has(s.id) && !s.list) {
       report.fehlt++
       const n = alive.get(s.id)
-      await api.update(n.id, { config: { ...n.config, obsidian: { off: true } } })
+      await api.update(n.id, { config: { ...n.config, obsidian: { off: true } } }, n)
     }
   }
 
@@ -298,17 +298,12 @@ export async function syncVault(nbId, api) {
   }
   // neue Dateien: erst alle Knoten anlegen (flache zuerst, damit Ordnernotizen Eltern werden), dann Inhalte, damit Links passen
   const apply = new Map() // rel → Knoten-ID, deren Inhalt aus der Datei kommt
-  const nextNr = new Map()
   const make = async (rel, title) => {
     const parent = await parentFor(dirOf(rel))
     const holder = byId(parent)
     const row = holder?.kind === 'database'
     const extra = {}
-    if (row && holder.config?.fields?.some((f) => f.type === 'nr')) {
-      const nr = nextNr.get(holder.id) ?? holder.config.nextNr ?? 1
-      nextNr.set(holder.id, nr + 1)
-      extra.props = { nr }
-    }
+    if (row && holder.config?.fields?.some((f) => f.type === 'nr')) extra.props = { nr: await api.reserve(holder.id) }
     const node = await api.create(row ? 'row' : 'page', parent, title, extra)
     alive.set(node.id, node)
     dirs.set(noMd(rel), node.id)
@@ -342,7 +337,7 @@ export async function syncVault(nbId, api) {
       report.geaendert++
       continue
     }
-    const copy = await api.create(node.kind === 'row' ? 'row' : 'page', node.parent_id, `${node.title} (Obsidian-Fassung vom ${api.day()})`, node.kind === 'row' ? { props: { ...node.props } } : {})
+    const copy = await api.create(node.kind === 'row' ? 'row' : 'page', node.parent_id, `${node.title} (Obsidian-Fassung vom ${api.day()})`, node.kind === 'row' ? { props: { ...node.props, ...(node.props?.nr ? { nr: await api.reserve(node.parent_id) } : {}) } } : {})
     alive.set(copy.id, copy)
     apply.set(`\0${rel}`, copy.id) // Inhalt aus rel, die Kopie bekommt beim Schreiben eine eigene Datei
     force.add(node.id)
@@ -395,11 +390,10 @@ export async function syncVault(nbId, api) {
       const rel = key.replace(/^\0/, '')
       const { body, front, props } = parse(rel, id)
       const node = byId(id)
-      await api.update(id, { body, ...(props ? { props: { ...node.props, ...props } } : {}) })
+      await api.update(id, { body, ...(props ? { props: { ...node.props, ...props } } : {}) }, node)
       if (!key.startsWith('\0')) files[rel] = { ...files[rel], front }
       api.changed(id)
     }
-    for (const [dbId, nr] of nextNr) await api.update(dbId, { config: { ...byId(dbId).config, nextNr: nr } })
   }
 
   // --- B: Nexora → Ordner ---
@@ -444,6 +438,6 @@ export async function syncVault(nbId, api) {
     report.geschrieben++
     dirty = true
   }
-  if (dirty) await api.update(nbId, { config: { ...book.config, obsidian: { ...book.config.obsidian, files, assets } } })
+  if (dirty) await api.update(nbId, { config: { ...book.config, obsidian: { ...book.config.obsidian, files, assets } } }, book)
   return report
 }

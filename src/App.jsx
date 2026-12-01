@@ -64,7 +64,7 @@ import { syncVault } from './obsidian.js'
 import ShareDialog from './Share.jsx'
 import { membersOf, refreshMembers, team as teamServer, useAssigned, useMembers, useTeam } from './team.js'
 import ErrorBoundary from './ErrorBoundary.jsx'
-import { oneMessage, takeNumber } from './bulk.js'
+import { oneMessage } from './bulk.js'
 import { NoticesDialog, ShortcutsDialog } from './InfoDialogs.jsx'
 import { note } from './errorlog.js'
 import { sendErrors } from './errorsend.js'
@@ -91,6 +91,7 @@ function vaultApi(touched) {
     all: db.allNodes,
     create: db.create,
     update: db.update,
+    reserve: db.reserveNumbers,
     loadBody: db.loadBody,
     changed: (id) => touched.add(id),
     day: () => new Date().toLocaleDateString('de-DE'),
@@ -778,11 +779,9 @@ export default function App() {
   }, [tree])
 
   const dbOf = (row) => tree.alive.get(row.parent_id) ?? null
-  // Schon vergebene Nummern, bis der neue Stand der Listen da ist (takeNumber); offene Gruppe von saveMany
-  const numbers = useRef(new Map())
   const saved = useRef(new Map())
-  useEffect(() => (numbers.current.clear(), saved.current.clear()), [nodes])
-  const group = useRef(null)
+  useEffect(() => saved.current.clear(), [nodes])
+  const group = useRef(null) // offene Gruppe von saveMany
 
   // Team-Notizbuch, in dem der Eintrag liegt
   const teamBook = useCallback((id) => team.books.get(pathOf(id)[0]?.id), [team.books, pathOf])
@@ -1128,23 +1127,27 @@ export default function App() {
     return { ...list.config, fields: list.config.fields.map((f) => (f === tf ? { ...f, options: [...f.options, ...missing.map((t) => ({ id: t, name: t, color: 'grau' }))] } : f)) }
   }
 
-  // Nummer vergeben und Zähler der Liste hochsetzen
-  function numbered(list, props) {
-    let config = withTags(list, props.tags)
+  // Nummern reservieren; in der Ansicht nur nachziehen, gespeichert ist der Zähler damit schon
+  async function takeNumbers(list, count = 1) {
+    const first = await db.reserveNumbers(list.id, count)
+    setNodes((ns) => ns.map((n) => (n.id === list.id ? { ...n, config: { ...n.config, nextNr: Math.max(n.config.nextNr ?? 1, first + count) } } : n)))
+    return first
+  }
+
+  // Ersten Status, Nummer und neue Tags ergänzen
+  async function numbered(list, props) {
+    const config = withTags(list, props.tags)
     const sf = statusField(config.fields)
     const next = { ...(sf && !props[sf.id] ? { [sf.id]: sf.options[0]?.id } : {}), ...props }
-    if (config.fields.some((f) => f.type === 'nr') && !next.nr) {
-      next.nr = takeNumber(numbers.current, list.id, config.nextNr)
-      config = { ...config, nextNr: next.nr + 1 }
-    }
     if (config !== list.config) save(list.id, { config })
+    if (config.fields.some((f) => f.type === 'nr') && !next.nr) next.nr = await takeNumbers(list)
     return next
   }
 
   async function addRow(parentId, title, props = {}, open = false) {
     try {
       const list = parentId ? tree.alive.get(parentId) : null
-      const rules = list ? createdProps(list, numbered(list, props)) : { props: { status: 'offen', ...props }, fired: [] }
+      const rules = list ? createdProps(list, await numbered(list, props)) : { props: { status: 'offen', ...props }, fired: [] }
       const node = await db.create('row', parentId, title, { props: linkPeople(rules.props, null, parentId), area: parentId ? null : areaValue })
       setNodes((ns) => [...ns, node])
       if (list) announce(node, list, rules.fired)
@@ -1231,19 +1234,18 @@ export default function App() {
     const [y, m, d] = day.split('-').map(Number)
     const parsed = items.map((text) => parseQuick(text, new Date(y, m - 1, d)))
     // Nummern und Tags einmal für alle vergeben, nicht je Punkt (der Zustand wäre zwischendurch veraltet)
-    let config = withTags(list, parsed.flatMap((p) => p.props.tags ?? []))
+    const config = withTags(list, parsed.flatMap((p) => p.props.tags ?? []))
+    if (config !== list.config) save(listId, { config })
     const sf = statusField(config.fields)
-    const numbering = config.fields.some((f) => f.type === 'nr')
+    const first = parsed.length && config.fields.some((f) => f.type === 'nr') ? await takeNumbers(list, parsed.length) : null
     const created = []
     for (const [i, { title, props }] of parsed.entries()) {
-      const full = { ...(sf ? { [sf.id]: sf.options[0]?.id } : {}), ...props, ...(numbering ? { nr: config.nextNr + i } : {}) }
+      const full = { ...(sf ? { [sf.id]: sf.options[0]?.id } : {}), ...props, ...(first != null ? { nr: first + i } : {}) }
       const rules = createdProps(list, full)
       const row = await db.create('row', listId, title || items[i], { props: linkPeople(rules.props, null, listId) })
       announce(row, list, rules.fired)
       created.push(row)
     }
-    if (numbering) config = { ...config, nextNr: config.nextNr + parsed.length }
-    save(listId, { config })
     setNodes((ns) => [...ns, ...created])
     return created.length
   }
@@ -1405,7 +1407,7 @@ export default function App() {
     const nb = (await db.allNodes()).find((n) => n.id === id)
     if (!nb?.config?.obsidian) return
     const { obsidian, ...config } = nb.config
-    await queueVault(() => db.update(id, { config }))
+    await queueVault(() => db.update(id, { config }, nb))
     reload()
     setNotice(`„${nb.title}“ ist nicht mehr mit ${obsidian.root} verbunden. Seiten und Dateien bleiben.`)
   }
@@ -1598,6 +1600,7 @@ export default function App() {
       setOneNoteRun({ id, title: nb?.title || 'Notizbuch', text: 'OneNote wird gefragt …', done: 0, total: 0, silent })
       try {
         const api = {
+          all: db.allNodes,
           create: db.create,
           update: db.update,
           loadBody: db.loadBody,
@@ -1738,11 +1741,15 @@ export default function App() {
 
   const toggleRow = (row) => save(row.id, { props: toggleDone(row, fieldsOf(dbOf(row))) })
 
-  function assign(row, list) {
-    const rules = createdProps(list, numbered(list, row.props ?? {}))
-    save(row.id, { parent_id: list.id, props: rules.props })
-    db.addActivity(row.id, 'change', `Zugeteilt: ${list.title || 'Ohne Titel'}`).catch(() => {})
-    announce(row, list, rules.fired)
+  async function assign(row, list) {
+    try {
+      const rules = createdProps(list, await numbered(list, row.props ?? {}))
+      if (save(row.id, { parent_id: list.id, props: rules.props }) === false) return
+      db.addActivity(row.id, 'change', `Zugeteilt: ${list.title || 'Ohne Titel'}`).catch(() => {})
+      announce(row, list, rules.fired)
+    } catch (e) {
+      fail(e)
+    }
   }
 
   if (nodes === null) {
