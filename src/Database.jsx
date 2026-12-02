@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ArrowSquareOut, ArrowsDownUp, CalendarBlank, ChartBarHorizontal, DotsSixVertical, Kanban, ListBullets, MagicWand, Plus, SlidersHorizontal, SortAscending, SortDescending, Table, X } from '@phosphor-icons/react'
 import { Chip, FieldEditor, FieldValue } from './Props.jsx'
 import { CommentCount, LastComment, Progress, QuickAdd, RowItem } from './Rows.jsx'
@@ -6,6 +6,7 @@ import { ConfirmButton } from './Overview.jsx'
 import BulkBar from './Bulk.jsx'
 import { bulkChanges, bulkLabel, pick } from './bulk.js'
 import { useApp } from './ctx.js'
+import { rowWindow } from './rowwindow.js'
 import RulesPanel from './Rules.jsx'
 import { Cover, IconRow } from './PageHead.jsx'
 import CalendarView from './Calendar.jsx'
@@ -92,6 +93,53 @@ function useMarks(db, rows) {
     },
   }
 }
+// Große Tabellen zeichnen nur, was zu sehen ist (rowwindow.js). Kleinere wie bisher alles: dort kostet es nichts
+const WINDOW_FROM = 200
+function useTableWindow(rows, body) {
+  const heights = useRef(new Map()) // Kennung → gemessene Höhe
+  const [view, setView] = useState({ top: 0, bottom: 1500 })
+  const on = rows.length > WINDOW_FROM
+  useEffect(() => {
+    const scroller = on && body.current?.closest('[data-scroll]')
+    if (!scroller) return
+    let frame = 0
+    const update = () => {
+      frame = 0
+      const top = scroller.getBoundingClientRect().top - body.current.getBoundingClientRect().top
+      const h = scroller.clientHeight
+      setView((v) => (Math.abs(v.top - top) < 100 && v.bottom - v.top === h ? v : { top, bottom: top + h }))
+    }
+    const later = () => frame || (frame = requestAnimationFrame(update))
+    update()
+    scroller.addEventListener('scroll', later, { passive: true })
+    addEventListener('resize', later)
+    return () => (cancelAnimationFrame(frame), scroller.removeEventListener('scroll', later), removeEventListener('resize', later))
+  }, [on, body])
+  useLayoutEffect(() => {
+    if (on) for (const tr of body.current?.querySelectorAll('tr[data-row]') ?? []) heights.current.set(tr.dataset.row, tr.offsetHeight)
+  })
+  return on ? rowWindow(rows.map((r) => r.id), heights.current, view.top, view.bottom) : { from: 0, to: rows.length, top: 0, bottom: 0 }
+}
+
+// Liste und Kanban: je Gruppe oder Spalte erst 200 Punkte, der Rest auf Knopfdruck. Sonst dauert eine sehr große Liste Sekunden
+const PAGE = 200
+function useMore() {
+  const [more, setMore] = useState({}) // Gruppe → Anzahl
+  const limit = (key) => more[key] ?? PAGE
+  return {
+    shown: (key, items) => (items.length > limit(key) ? items.slice(0, limit(key)) : items),
+    button(key, items) {
+      const rest = items.length - limit(key)
+      if (rest <= 0) return null
+      return (
+        <button onClick={() => setMore((m) => ({ ...m, [key]: limit(key) + PAGE }))} className="rounded-md px-2.5 py-1 text-muted hover:bg-hover hover:text-text">
+          Weitere {Math.min(PAGE, rest)} anzeigen (noch {rest.toLocaleString('de-DE')})
+        </button>
+      )
+    },
+  }
+}
+
 // Zeigt sich beim Daraufzeigen und per Tastatur, mit Auswahl immer. Braucht „group“ an der Zeile oder Karte
 const MarkBox = ({ row, marks, order, className }) => (
   <input
@@ -139,7 +187,7 @@ export default function DatabaseView({ db, rows, onOpen, onAdd, onRow, onMany, o
 
   return (
     <div className="flex h-full">
-      <div className="min-w-0 flex-1 overflow-y-auto">
+      <div data-scroll className="min-w-0 flex-1 overflow-y-auto">
         <Cover node={db} onSave={onSave} />
         <div className={`px-6 pb-24 md:px-12 ${db.cover ? 'pt-4' : 'pt-10'}`}>
           <IconRow node={db} onSave={onSave} />
@@ -281,6 +329,9 @@ function SortMenu({ x, y, fields, sorts, onSorts, onClose }) {
 function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onFields, onOpen, onRow, onMany, addOption }) {
   const marks = useMarks(db, rows)
   const { canPick, picked } = marks
+  const body = useRef(null)
+  const win = useTableWindow(rows, body)
+  const gap = (height) => height > 0 && <tr aria-hidden style={{ height }}><td colSpan={cols.length + 1} /></tr>
   const cols = [...fields.filter((f) => f.type === 'nr'), TITLE, ...fields.filter((f) => f.type !== 'nr')]
   // Sortieren im Kopf: Klick nur nach dieser Spalte, Umschalt+Klick als weitere Ebene, Rechtsklick öffnet ein Menü
   const [headMenu, setHeadMenu] = useState(null) // { x, y, id }
@@ -390,9 +441,10 @@ function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onField
             )})}
           </tr>
         </thead>
-        <tbody>
-          {rows.map((r) => (
-            <tr key={r.id} {...drag.target(r)} className={`group border-b border-line ${isDone(r, fields) ? 'opacity-60' : ''} ${drag.mark(r)}`}>
+        <tbody ref={body}>
+          {gap(win.top)}
+          {rows.slice(win.from, win.to).map((r) => (
+            <tr key={r.id} data-row={r.id} {...drag.target(r)} className={`group border-b border-line ${isDone(r, fields) ? 'opacity-60' : ''} ${drag.mark(r)}`}>
               <td className="px-0 py-0.5 align-middle">
                 <span className="flex items-center justify-end">
                 {drag.enabled && (
@@ -421,6 +473,7 @@ function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onField
               ))}
             </tr>
           ))}
+          {gap(win.bottom)}
         </tbody>
       </table>
       {headMenu && <HeadSortMenu {...headMenu} sorts={sorts} onSorts={onSorts} onClose={closeHead} />}
@@ -480,6 +533,7 @@ function TitleCell({ row, onOpen, onTitle }) {
 
 function ListView({ db, rows, fields, onOpen, onToggle, drag: canDrag, onRow }) {
   const drag = useRowDrag(rows, onRow, canDrag)
+  const more = useMore()
   const sf = statusField(fields)
   const groups = sf
     ? [...sf.options.map((o) => ({ key: o.id, label: o, items: rows.filter((r) => r.props?.[sf.id] === o.id) })),
@@ -494,8 +548,9 @@ function ListView({ db, rows, fields, onOpen, onToggle, drag: canDrag, onRow }) 
         </h2>
       )}
       <ul className="divide-y divide-line border-y border-line">
-        {g.items.map((r) => <RowItem key={r.id} row={r} db={db} onOpen={onOpen} onToggle={onToggle} drag={{ ...drag.handle(r), ...drag.target(r) }} mark={drag.mark(r)} />)}
+        {more.shown(g.key, g.items).map((r) => <RowItem key={r.id} row={r} db={db} onOpen={onOpen} onToggle={onToggle} drag={{ ...drag.handle(r), ...drag.target(r) }} mark={drag.mark(r)} />)}
       </ul>
+      {more.button(g.key, g.items)}
     </section>
   ))
 }
@@ -504,7 +559,11 @@ function KanbanView({ db, rows, fields, onOpen, onRow, onMany, addOption }) {
   const sf = statusField(fields)
   const [over, setOver] = useState(null)
   const cards = fields.filter((f) => ['date', 'select', 'person', 'multi'].includes(f.type) && f.id !== 'followup')
-  const columns = sf.options.map((o, i) => ({ o, items: rows.filter((r) => (r.props?.[sf.id] ?? (i === 0 ? o.id : null)) === o.id) }))
+  const more = useMore()
+  const columns = sf.options.map((o, i) => {
+    const all = rows.filter((r) => (r.props?.[sf.id] ?? (i === 0 ? o.id : null)) === o.id)
+    return { o, all, items: more.shown(o.id, all) }
+  })
   const marks = useMarks(db, columns.flatMap((c) => c.items)) // nur, was in einer Spalte zu sehen ist
 
   function startDrag(e, row) {
@@ -530,7 +589,7 @@ function KanbanView({ db, rows, fields, onOpen, onRow, onMany, addOption }) {
     <>
     {marks.picked.length > 0 && <BulkBar db={db} rows={marks.picked} fields={fields} onMany={onMany} onClear={marks.clear} addOption={addOption} />}
     <div className="flex gap-3 overflow-x-auto pb-4">
-      {columns.map(({ o, items }) => (
+      {columns.map(({ o, all, items }) => (
         <section
           key={o.id}
           aria-label={o.name}
@@ -546,7 +605,7 @@ function KanbanView({ db, rows, fields, onOpen, onRow, onMany, addOption }) {
         >
           <h2 className="flex items-center gap-2 px-1 py-0.5">
             <Chip color={o.color}>{o.name}</Chip>
-            <span className="text-xs text-faint">{items.length}</span>
+            <span className="text-xs text-faint">{all.length}</span>
           </h2>
           {items.map((r) => (
             <article
@@ -569,6 +628,7 @@ function KanbanView({ db, rows, fields, onOpen, onRow, onMany, addOption }) {
               </div>
             </article>
           ))}
+          {more.button(o.id, all)}
         </section>
       ))}
     </div>

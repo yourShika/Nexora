@@ -128,6 +128,10 @@ export const stamp = (d = new Date()) => `${iso(d)}T${String(d.getHours()).padSt
 export const isLate = (v, now = new Date()) => !!v && (v.length > 10 ? v < stamp(now) : v < iso(now))
 export const isToday = (v, now = new Date()) => dayOf(v) === iso(now)
 
+// Einmal anlegen: ein neues Format je Aufruf kostete in großen Listen Sekunden
+const DAY_FORMAT = new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: 'numeric', month: 'short' })
+const YEAR_FORMAT = new Intl.DateTimeFormat('de-DE', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })
+
 export function formatDate(value, now = new Date()) {
   if (!value) return ''
   const day = dayOf(value)
@@ -136,7 +140,7 @@ export function formatDate(value, now = new Date()) {
   if (day === iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1))) return `Morgen${time}`
   const [y, m, d] = day.split('-').map(Number)
   const date = new Date(y, m - 1, d)
-  return date.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'short', ...(y !== now.getFullYear() ? { year: 'numeric' } : {}) }) + time
+  return (y !== now.getFullYear() ? YEAR_FORMAT : DAY_FORMAT).format(date) + time
 }
 
 // Feldwert als Text für den Verlauf eines Punkts

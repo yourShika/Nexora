@@ -2,6 +2,15 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.67.1',
+    date: '2026-12-02',
+    title: 'Große Listen schneller',
+    items: [
+      '**Behoben:** Listen mit Tausenden Punkten stockten stark. In der Tabelle zeichnet Nexora jetzt nur, was zu sehen ist. Öffnen, Ändern, Auswählen und Scrollen gehen auch bei mehr als 3.000 Punkten ohne Wartezeit.',
+      '**Liste und Kanban:** Je Gruppe oder Spalte erscheinen zuerst 200 Punkte. Darunter holt „Weitere 200 anzeigen“ den Rest. Die Anzahl oben zählt weiter alle.',
+    ],
+  },
+  {
     version: '0.67.0',
     date: '2026-12-02',
     title: 'Speicher auf dem Team-Server',
