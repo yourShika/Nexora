@@ -9,6 +9,7 @@ export const DEFAULTS = {
   smtp: { host: '', port: 587, security: 'starttls', user: '', from: '' }, // security: 'starttls' | 'tls' | 'none'
   backup: { enabled: true, time: '02:00', keep: 14 },
   logs: { auditDays: 0, errorDays: 30, appErrors: false }, // auditDays 0: unbegrenzt
+  files: { unusedDays: 90 }, // ab dann lassen sich ungenutzte Bilder und Anhänge löschen, nur von Hand
 }
 const SMTP_PASSWORD = 'smtp.password'
 
@@ -50,12 +51,15 @@ const CHECK = {
     if (typeof v.appErrors !== 'boolean') fields.appErrors = 'Bitte an oder aus wählen.'
     return [{ auditDays: v.auditDays, errorDays: v.errorDays, appErrors: v.appErrors }, fields]
   },
+  files(v) {
+    return [{ unusedDays: v.unusedDays }, whole(v.unusedDays, 7, 3650) ? {} : { unusedDays: 'Bitte 7 bis 3650 Tage angeben.' }]
+  },
 }
 
 const LABELS = {
   mode: 'Zugang', inviteDays: 'Gültigkeit der Einladung', host: 'Server', port: 'Port', security: 'Verschlüsselung', user: 'Benutzername',
   from: 'Absender', enabled: 'Automatische Sicherung', time: 'Uhrzeit', keep: 'Aufbewahrung',
-  auditDays: 'Aufbewahrung des Protokolls', errorDays: 'Aufbewahrung der Fehler', appErrors: 'Fehler aus den Apps sammeln',
+  auditDays: 'Aufbewahrung des Protokolls', unusedDays: 'Frist für ungenutzte Dateien', errorDays: 'Aufbewahrung der Fehler', appErrors: 'Fehler aus den Apps sammeln',
 }
 
 // Speichert einen Abschnitt; gibt zurück, was sich geändert hat (für das Protokoll, ohne Geheimnisse)

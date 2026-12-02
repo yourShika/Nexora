@@ -101,7 +101,7 @@ test('Umstellung: Namen werden nur bei Eindeutigkeit zum Konto, ohne Namen unbek
   const dir = tempDir()
   let db = openDb(dir)
   // Stand vor dieser Version nachstellen
-  db.exec('DROP TABLE editors; DROP TABLE devices; DROP TABLE errors; DROP INDEX audit_time; PRAGMA user_version = 5')
+  db.exec('DROP TABLE editors; DROP TABLE devices; DROP TABLE errors; DROP INDEX audit_time; ALTER TABLE files DROP COLUMN unused_since; PRAGMA user_version = 5')
   const user = db.prepare("INSERT INTO users (id, name, first_seen, last_seen, role, status) VALUES (?, ?, '', '', 'member', 'active')")
   for (const u of [['a1', 'Anna'], ['a2', 'Anna'], ['b', 'Ben']]) user.run(...u)
   const node = db.prepare("INSERT INTO nodes (notebook_id, id, rev, kind, title, sort, created_at, body, body_rev, authors, updated_by) VALUES ('n', ?, 9, 'page', '', 0, '', ?, 7, ?, 'b')")

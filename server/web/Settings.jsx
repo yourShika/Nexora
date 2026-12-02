@@ -14,6 +14,7 @@ export default function Settings({ me }) {
           <Mail data={data} onSaved={setData} email={me.email ?? ''} />
           <Backup data={data} onSaved={setData} />
           <Logs data={data} onSaved={setData} />
+          <Files data={data} onSaved={setData} />
         </div>
       )}
     </Page>
@@ -160,6 +161,60 @@ function Backup({ data, onSaved }) {
         <Field label="Uhrzeit" type="time" {...f.text('time')} help={`Zeitzone des Servers: ${data.timeZone}. War der Server aus, holt er die Sicherung nach.`} />
         <Field label="Aufbewahren (Anzahl)" min={1} max={365} {...f.number('keep')} help="Ältere Sicherungen werden beim nächsten Lauf gelöscht." />
       </div>
+      {f.footer}
+    </Section>
+  )
+}
+
+function Files({ data, onSaved }) {
+  const f = useSection('files', data.files, onSaved)
+  const [ask, setAsk] = useState(false)
+  const [done, setDone] = useState(false)
+  const [error, setError] = useState(null)
+  const r = data.fileReport
+  const items = (n, one, many) => (n === 1 ? `1 ${one}` : `${n} ${many}`)
+  const any = r.unused.files > 0 || r.spare.count > 0
+  // Nur, was es gibt: „1 Datei (293 KB) vom Server und 2 Kopien (1 MB) aus den Sicherungen“
+  const what = [
+    r.unused.files && `${items(r.unused.files, 'Datei', 'Dateien')} (${size(r.unused.bytes)}) vom Server`,
+    r.spare.count && `${items(r.spare.count, 'Kopie', 'Kopien')} (${size(r.spare.bytes)}) aus den Sicherungen`,
+  ].filter(Boolean).join(' und ')
+  async function clean() {
+    try {
+      onSaved(await api('POST', '/api/admin/files/clean', { confirmed: { unused: r.unused.count, files: r.unused.files, spare: r.spare.count } }))
+      setDone(true)
+    } catch (e) {
+      // Haben sich die Zahlen geändert, zeigt der Server die neuen; nichts ist gelöscht
+      if (e.code === 'confirm_delete') onSaved({ ...data, fileReport: e.report })
+      throw e
+    }
+  }
+  return (
+    <Section
+      title="Bilder und Anhänge" text="Bilder und Anhänge der Team-Notizbücher bleiben auf dem Server, bis du sie hier löschst. Gelöscht wird nur, was keine Seite, kein Papierkorb und keine frühere Fassung mehr nutzt." onSubmit={f.submit}
+      after={(
+        <div className="mt-6 grid max-w-2xl gap-4 border-t border-line pt-6">
+          <p>
+            Auf dem Server: {items(r.files.count, 'Datei', 'Dateien')}, {size(r.files.bytes)}. In den Sicherungen: {items(r.copies.count, 'Kopie', 'Kopien')}, {size(r.copies.bytes)}.
+            {r.waiting > 0 && ` ${items(r.waiting, 'Datei wird', 'Dateien werden')} gerade nicht genutzt, die Frist läuft noch.`}
+          </p>
+          <p className={any ? 'font-medium' : 'text-muted'}>
+            {any ? `Löschbar: ${what}.` : 'Es gibt nichts zu löschen.'}
+          </p>
+          {done && <Note kind="ok">Gelöscht. Das steht im Protokoll.</Note>}
+          {error && <Note kind="error">{error.message}</Note>}
+          {any && <div><Button kind="danger" onClick={() => (setDone(false), setError(null), setAsk(true))}>Ungenutzte löschen</Button></div>}
+          {ask && (
+            <Confirm
+              title="Ungenutzte Dateien löschen"
+              text={`Gelöscht ${r.unused.files + r.spare.count === 1 ? 'wird' : 'werden'} ${what}. Das lässt sich nicht rückgängig machen. Was eine aufbewahrte Sicherung noch nennt, bleibt dort. Braucht ein PC eine Datei doch noch und hat sie selbst, lädt er sie wieder hoch.`}
+              action="Endgültig löschen" danger run={clean} onClose={() => setAsk(false)}
+            />
+          )}
+        </div>
+      )}
+    >
+      <Field label="Löschbar nach (Tage)" min={7} max={3650} {...f.number('unusedDays')} help="Zählt ab dem Tag, an dem keine Seite die Datei mehr nutzt. 7 bis 3650 Tage. Frühere Fassungen von Seiten bleiben 90 Tage. Ersetzte Fassungen einer Datei und Dateien von Notizbüchern, deren Teilen beendet ist, sind gleich löschbar." />
       {f.footer}
     </Section>
   )

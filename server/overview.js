@@ -3,6 +3,7 @@ import { readdirSync, statfsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { getSetting } from './db.js'
 import { read } from './settings.js'
+import { fileReport } from './storage.js'
 
 const LOW = 2 * 1024 ** 3 // weniger freier Platz ist ein Hinweis
 const LATE = 48 * 3600e3 // so alt darf die letzte Sicherung sein, wenn sie täglich läuft
@@ -46,6 +47,7 @@ export function overview(db, cfg, now = new Date()) {
   const backup = read(db, 'backup')
   const last = getSetting(db, 'backup.last')
   const space = cfg.freeSpace ?? free(cfg.dataDir)
+  const files = fileReport(db, cfg.dataDir, now)
 
   const errors = (source) => one('SELECT COUNT(*) AS n FROM errors WHERE source = ? AND last_at >= ?', source, new Date(now - 24 * 3600e3).toISOString())
   const [onServer, inApps] = [errors('server'), errors('app')]
@@ -59,6 +61,7 @@ export function overview(db, cfg, now = new Date()) {
     space !== null && space < LOW && { text: 'Auf dem Server sind weniger als 2 GB frei.' },
     onServer > 0 && { text: `${onServer === 1 ? 'Ein Fehler' : `${onServer} verschiedene Fehler`} auf dem Server in den letzten 24 Stunden.`, page: '/fehler' },
     inApps > 0 && { text: `${inApps === 1 ? 'Ein Fehler' : `${inApps} verschiedene Fehler`} in den Apps in den letzten 24 Stunden.`, page: '/fehler' },
+    (files.unused.files > 0 || files.spare.count > 0) && { text: 'Ungenutzte Bilder und Anhänge lassen sich löschen.', page: '/einstellungen' },
     pending > 0 && { text: pending === 1 ? 'Eine Einladung wartet auf deine Bestätigung.' : `${pending} Einladungen warten auf deine Bestätigung.`, page: '/benutzer' },
     outdated > 0 && { text: outdated === 1 ? 'Ein Gerät nutzt eine ältere Nexora-Version.' : `${outdated} Geräte nutzen eine ältere Nexora-Version.`, page: '/benutzer' },
     !cfg.publicUrl && { text: 'NEXORA_PUBLIC_URL fehlt in der .env. Ohne sie gibt es keine Einladungen.' },
@@ -74,6 +77,8 @@ export function overview(db, cfg, now = new Date()) {
     storage: {
       database: ['', '-wal'].reduce((sum, end) => sum + size(join(cfg.dataDir, `nexora-server.db${end}`)), 0),
       backups: backupSize,
+      files: files.files.bytes,
+      copies: files.copies.bytes,
       free: space,
     },
   }

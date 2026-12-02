@@ -20,6 +20,7 @@ import {
 import { overview } from './overview.js'
 import { EMAIL, publicSmtp, read, save, smtpForSending } from './settings.js'
 import { staticFiles } from './static.js'
+import { cleanFiles, fileReport } from './storage.js'
 
 export { openDb } from './db.js'
 
@@ -119,6 +120,8 @@ export function createServer(cfg) {
     smtp: publicSmtp(db),
     backup: read(db, 'backup'),
     logs: read(db, 'logs'),
+    files: read(db, 'files'),
+    fileReport: fileReport(db, cfg.dataDir),
     backupLast: getSetting(db, 'backup.last'),
     backupCount: listBackups(cfg.dataDir).length,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
@@ -142,7 +145,8 @@ export function createServer(cfg) {
   }
   async function download({ me, id, query, res }) {
     const file = fileInfo(db, me, id, query.get('path'))
-    if (!file) throw new HttpError(404, 'Diese Datei gibt es in dem Notizbuch nicht.', { code: 'file_missing' })
+    // Leerer Prüfwert: auf dem Server aufgeräumt, bis ein PC sie wieder hochlädt
+    if (!file?.hash) throw new HttpError(404, 'Diese Datei gibt es in dem Notizbuch nicht.', { code: 'file_missing' })
     await sendFile(cfg.dataDir, res, file)
   }
 
@@ -199,7 +203,7 @@ export function createServer(cfg) {
       tx(db, () => {
         const sinceBefore = read(db, 'logs').appErrors
         const changed = save(db, id, body, cfg.secretKey)
-        if (changed.length) audit(db, me, `settings.${id}`, { access: 'Zugang', smtp: 'E-Mail', backup: 'Sicherung', logs: 'Protokolle' }[id], `Geändert: ${changed.join(', ')}`)
+        if (changed.length) audit(db, me, `settings.${id}`, { access: 'Zugang', smtp: 'E-Mail', backup: 'Sicherung', logs: 'Protokolle', files: 'Bilder und Anhänge' }[id], `Geändert: ${changed.join(', ')}`)
         if (id !== 'logs') return
         if (read(db, 'logs').appErrors && !sinceBefore) setSetting(db, SINCE, new Date().toISOString())
         // Löscht die neue Dauer Einträge, muss die Person genau diese Zahl gesehen haben. Sonst wird nichts gespeichert
@@ -226,6 +230,7 @@ export function createServer(cfg) {
       if (!last.ok) throw new HttpError(500, `Die Sicherung ist fehlgeschlagen. ${last.error}`)
       return settings()
     }],
+    ['POST', '/api/admin/files/clean', admin, ({ me, body }) => (cleanFiles(db, cfg.dataDir, me, body.confirmed), settings())],
     ['GET', '/api/admin/audit', admin, ({ query }) => auditPage(query)],
     ['POST', '/api/admin/audit/export', admin, ({ me, query }) => exportAudit(db, me, query)],
     ['GET', '/api/admin/errors', admin, () => ({ errors: listErrors(db) })],

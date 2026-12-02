@@ -8,6 +8,7 @@ import { cleanUploads } from './files.js'
 import { stopWaiting } from './live.js'
 import { noteError, startCleaning } from './logs.js'
 import { publishTexts } from './notebooks.js'
+import { startScans } from './storage.js'
 
 const env = process.env
 const stop = (message) => {
@@ -51,6 +52,7 @@ cleanUploads(dataDir)
 publishTexts(db)
 const stopBackups = startBackups(db, dataDir)
 const stopCleaning = startCleaning(db)
+const stopScans = startScans(db)
 // Nur festhalten: danach beendet sich der Server wie bisher, und Docker startet ihn neu
 process.on('uncaughtExceptionMonitor', (e) => noteError(db, 'server', e, version))
 const server = createServer({ tenant, clientId, authority, version, db, dataDir, publicUrl, adminIds, secretKey, publicDir, downloadDir })
@@ -61,6 +63,7 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
   process.once(signal, () => {
     stopBackups()
     stopCleaning()
+    stopScans()
     server.close(() => {
       db.close()
       process.exit(0)

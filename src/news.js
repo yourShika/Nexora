@@ -2,6 +2,16 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.67.0',
+    date: '2026-12-02',
+    title: 'Speicher auf dem Team-Server',
+    items: [
+      '**Für Administratoren:** Unter Einstellungen in der Weboberfläche steht jetzt, wie viel Platz Bilder und Anhänge der Team-Notizbücher brauchen. Was keine Seite, kein Papierkorb und keine frühere Fassung mehr nutzt, lässt sich nach einer Frist löschen. Die Frist ist von selbst 90 Tage.',
+      '**Nur von Hand:** Gelöscht wird erst, wenn ein Administrator die angezeigten Zahlen bestätigt. Das steht im Protokoll. Was eine aufbewahrte Sicherung noch braucht, bleibt dort.',
+      '**Für alle:** Braucht dein PC eine gelöschte Datei doch noch und hat sie selbst, lädt Nexora sie von allein wieder hoch. In der App ändert sich sonst nichts.',
+    ],
+  },
+  {
     version: '0.66.0',
     date: '2026-12-01',
     title: 'Mehr gemeinsam ändern',

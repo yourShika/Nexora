@@ -514,6 +514,11 @@ export function putFile(db, me, id, path, { hash, size, base }) {
   })
 }
 
+// Auf dem Server gelöscht (storage.js): bleibt als Eintrag mit leerem Prüfwert, damit die PCs davon erfahren
+export function dropFile(db, id, path, hash) {
+  db.prepare("UPDATE files SET hash = '', size = 0, rev = ? WHERE notebook_id = ? AND path = ? AND hash = ?").run(bump(db, id), id, path, hash)
+}
+
 // ---------- „Wird bearbeitet von …“ ----------
 
 const HOLD = 45_000

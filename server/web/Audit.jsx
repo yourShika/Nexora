@@ -12,7 +12,7 @@ const ACTIONS = {
   'notebook.create': 'Notizbuch geteilt', 'notebook.end': 'Teilen beendet', 'notebook.share': 'Recht geändert', 'notebook.owner': 'Inhaber gewechselt',
   'settings.access': 'Einstellung geändert', 'settings.smtp': 'Einstellung geändert', 'settings.backup': 'Einstellung geändert',
   'settings.logs': 'Einstellung geändert', 'audit.cleanup': 'Alte Einträge gelöscht', 'audit.export': 'Protokoll exportiert', 'errors.clear': 'Fehler gelöscht',
-  'settings.mailtest': 'Testmail', 'backup.run': 'Sicherung',
+  'settings.mailtest': 'Testmail', 'backup.run': 'Sicherung', 'settings.files': 'Einstellung geändert', 'files.clean': 'Dateien gelöscht',
 }
 
 // Anfang des Tages in der Zeitzone des Browsers; plus zählt Tage dazu

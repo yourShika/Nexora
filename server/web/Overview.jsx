@@ -34,6 +34,8 @@ export default function Overview({ go }) {
                 ['Letzte Sicherung', !backup ? 'Noch keine' : `${dateTime(backup.at)}, ${backup.ok ? size(backup.size) : 'fehlgeschlagen'}`],
                 ['Datenbank', size(storage.database)],
                 ['Sicherungen der Datenbank', size(storage.backups)],
+                ['Bilder und Anhänge', size(storage.files)],
+                ['Bilder und Anhänge in Sicherungen', size(storage.copies)],
                 ['Freier Speicherplatz', storage.free === null ? 'Nicht bekannt' : size(storage.free)],
               ].map(([term, value]) => (
                 <div key={term} className="min-w-0">
@@ -42,7 +44,7 @@ export default function Overview({ go }) {
                 </div>
               ))}
             </dl>
-            <p className="mt-4 max-w-[65ch] text-muted">Geräte erscheinen hier erst ab Nexora 0.63.0. Bilder und Anhänge sind bei den Größen nicht mitgezählt.</p>
+            <p className="mt-4 max-w-[65ch] text-muted">Geräte erscheinen hier erst ab Nexora 0.63.0. In den Sicherungen zählen nur Dateien, die nicht mehr im Datenordner liegen. Die übrigen teilen sich den Platz mit ihm.</p>
           </section>
         </div>
       )}

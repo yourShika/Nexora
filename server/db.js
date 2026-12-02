@@ -100,6 +100,8 @@ const MIGRATIONS = [
      UNIQUE (source, area, kind, code, message, place, version)
    );
    CREATE INDEX audit_time ON audit (at);`,
+  // Seit wann keine Seite die Datei mehr nutzt (siehe storage.js). Ein leerer Prüfwert heißt: auf dem Server gelöscht
+  'ALTER TABLE files ADD COLUMN unused_since TEXT;',
 ]
 
 // Ortszeit für Dateinamen: JJJJMMTT-HHMMSS
