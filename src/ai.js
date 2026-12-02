@@ -97,7 +97,7 @@ export function removeProvider(settings, id) {
   }
 }
 
-export const MCP_DEFAULTS = { enabled: false, read: true, create: false, edit: false, privat: false }
+export const MCP_DEFAULTS = { enabled: false, read: true, create: false, edit: false, setup: false, privat: false }
 
 // So tragen KI-Programme Nexora ein (Claude Desktop und andere mit mcpServers)
 export const mcpSnippet = (exe) => JSON.stringify({ mcpServers: { nexora: { command: exe, args: ['--mcp'] } } }, null, 2)

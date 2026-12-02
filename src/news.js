@@ -2,6 +2,18 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.68.0',
+    date: '2026-12-02',
+    title: 'Mehr für KI-Programme',
+    items: [
+      '**Listen einrichten:** Ein KI-Programm, das Nexora über MCP nutzt, kann jetzt Felder anlegen und umbenennen, Auswahlwerte wie Status oder Priorität anlegen, umbenennen und färben und neue Listen anlegen. Dafür gibt es unter Einstellungen, KI das neue Recht **Listen einrichten**. Von selbst ist es aus.',
+      '**Neue Werte beim Ausfüllen:** Mit diesem Recht legt die KI eine fehlende Priorität oder einen fehlenden Status gleich mit an, statt abzubrechen.',
+      '**Verschieben, kommentieren, Abschnitte:** Mit dem Recht Bearbeiten verschiebt die KI Seiten und Punkte und schreibt Kommentare. Mit Neu anlegen legt sie Abschnitte an. Im Verlauf steht jeweils „Über MCP“.',
+      '**Nie:** Löschen, Felder entfernen und den Typ eines Felds ändern bleibt dir in Nexora vorbehalten.',
+      '**Behoben:** In Team-Notizbüchern, die du nur lesen darfst, konnte ein KI-Programm schreiben. Der Abgleich hat das danach zurückgesetzt. Jetzt lehnt Nexora es gleich ab.',
+    ],
+  },
+  {
     version: '0.67.1',
     date: '2026-12-02',
     title: 'Große Listen schneller',

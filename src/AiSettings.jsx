@@ -190,8 +190,9 @@ function ProvidersSection() {
 
 const MCP_OPTIONS = [
   ['read', 'Lesen und suchen', 'Seiten und Listenpunkte finden und lesen. Was nach Passwort aussieht, wird maskiert.'],
-  ['create', 'Neu anlegen', 'Neue Seiten und Listenpunkte anlegen. Vorhandenes bleibt unberührt.'],
-  ['edit', 'Bearbeiten', 'Vorhandene Seiten und Punkte ändern, aber nichts löschen. Gesperrte Seiten und Seiten mit Zeichnungen sind ausgenommen. Alte Fassungen bleiben im Verlauf, Regeln laufen dabei nicht.'],
+  ['create', 'Neu anlegen', 'Neue Seiten, Abschnitte und Listenpunkte anlegen. Vorhandenes bleibt unberührt.'],
+  ['edit', 'Bearbeiten', 'Vorhandene Seiten und Punkte ändern, verschieben und kommentieren, aber nichts löschen. Gesperrte Seiten und Seiten mit Zeichnungen sind ausgenommen. Alte Fassungen bleiben im Verlauf, Regeln laufen dabei nicht.'],
+  ['setup', 'Listen einrichten', 'Neue Listen anlegen, Felder anlegen und umbenennen, Auswahlwerte anlegen, umbenennen und färben. Felder und Auswahlwerte löschen oder den Typ ändern geht nur hier in Nexora.'],
   ['privat', 'Bereich Privat einbeziehen', 'Sonst sieht das KI-Programm nur den Bereich Arbeit.'],
 ]
 

@@ -1,4 +1,6 @@
 // Feldtypen, LOP-Vorlage und Helfer für Datenbanken und ihre Punkte.
+// Die Vorlage liegt in lop-felder.json, der MCP-Server (mcp.rs) liest dieselbe Datei
+import lopFields from './lop-felder.json' with { type: 'json' }
 // Auswahlwerte werden als Options-ID gespeichert; bei Tags ist die ID der Name selbst.
 
 export const TYPES = {
@@ -61,30 +63,7 @@ export const CHIP_NAMES = { grau: 'Grau', blau: 'Blau', petrol: 'Petrol', gruen:
 export const chipHex = (color) => (Object.hasOwn(CHIP_COLORS, color ?? '') ? CHIP_COLORS[color] : /^#[0-9a-f]{6}$/i.test(color ?? '') ? color : CHIP_COLORS.grau)
 
 // Feste IDs, damit Werte beim Verschieben zwischen LOP-Listen erhalten bleiben
-export const LOP_FIELDS = [
-  { id: 'nr', name: 'Nr.', type: 'nr' },
-  {
-    id: 'status', name: 'Status', type: 'status', options: [
-      { id: 'offen', name: 'Offen', color: 'grau' },
-      { id: 'arbeit', name: 'In Arbeit', color: 'blau' },
-      { id: 'wartet', name: 'Wartet', color: 'gelb' },
-      { id: 'erledigt', name: 'Erledigt', color: 'gruen', done: true },
-      { id: 'verworfen', name: 'Verworfen', color: 'grau', done: true },
-    ],
-  },
-  {
-    id: 'prio', name: 'Priorität', type: 'select', options: [
-      { id: 'hoch', name: 'Hoch', color: 'rot' },
-      { id: 'mittel', name: 'Mittel', color: 'orange' },
-      { id: 'niedrig', name: 'Niedrig', color: 'grau' },
-    ],
-  },
-  { id: 'due', name: 'Fällig', type: 'date' },
-  { id: 'person', name: 'Zuständig', type: 'person' },
-  { id: 'followup', name: 'Wiedervorlage', type: 'date' },
-  { id: 'tags', name: 'Tags', type: 'multi', options: [] },
-  { id: 'repeat', name: 'Wiederholung', type: 'repeat' },
-]
+export const LOP_FIELDS = lopFields
 // Zeitleiste: Beginn und Abhängigkeiten werden bei Bedarf ergänzt (Knopf in der Ansicht)
 export const START_FIELD = { id: 'start', name: 'Beginn', type: 'date' }
 export const DEPS_FIELD = { id: 'after', name: 'Abhängig von', type: 'deps' }

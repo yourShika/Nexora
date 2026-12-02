@@ -1,0 +1,89 @@
+[
+  {
+    "id": "nr",
+    "name": "Nr.",
+    "type": "nr"
+  },
+  {
+    "id": "status",
+    "name": "Status",
+    "type": "status",
+    "options": [
+      {
+        "id": "offen",
+        "name": "Offen",
+        "color": "grau"
+      },
+      {
+        "id": "arbeit",
+        "name": "In Arbeit",
+        "color": "blau"
+      },
+      {
+        "id": "wartet",
+        "name": "Wartet",
+        "color": "gelb"
+      },
+      {
+        "id": "erledigt",
+        "name": "Erledigt",
+        "color": "gruen",
+        "done": true
+      },
+      {
+        "id": "verworfen",
+        "name": "Verworfen",
+        "color": "grau",
+        "done": true
+      }
+    ]
+  },
+  {
+    "id": "prio",
+    "name": "Priorität",
+    "type": "select",
+    "options": [
+      {
+        "id": "hoch",
+        "name": "Hoch",
+        "color": "rot"
+      },
+      {
+        "id": "mittel",
+        "name": "Mittel",
+        "color": "orange"
+      },
+      {
+        "id": "niedrig",
+        "name": "Niedrig",
+        "color": "grau"
+      }
+    ]
+  },
+  {
+    "id": "due",
+    "name": "Fällig",
+    "type": "date"
+  },
+  {
+    "id": "person",
+    "name": "Zuständig",
+    "type": "person"
+  },
+  {
+    "id": "followup",
+    "name": "Wiedervorlage",
+    "type": "date"
+  },
+  {
+    "id": "tags",
+    "name": "Tags",
+    "type": "multi",
+    "options": []
+  },
+  {
+    "id": "repeat",
+    "name": "Wiederholung",
+    "type": "repeat"
+  }
+]

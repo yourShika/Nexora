@@ -22,6 +22,7 @@ struct Rights {
     read: bool,
     create: bool,
     edit: bool,
+    setup: bool, // Felder, Auswahlwerte und Listen einrichten
     privat: bool,
 }
 
@@ -64,7 +65,7 @@ fn rights(db: &Connection) -> Rights {
     let saved: Option<String> = db.query_row("SELECT value FROM settings WHERE key = 'mcp'", [], |r| r.get(0)).optional().ok().flatten();
     let v: Value = saved.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
     let on = |k: &str| v[k].as_bool().unwrap_or(false);
-    Rights { enabled: on("enabled"), read: on("read"), create: on("create"), edit: on("edit"), privat: on("privat") }
+    Rights { enabled: on("enabled"), read: on("read"), create: on("create"), edit: on("edit"), setup: on("setup"), privat: on("privat") }
 }
 
 impl Server {
@@ -78,7 +79,7 @@ impl Server {
 
     fn instructions(&self) -> String {
         if self.current_rights().enabled {
-            "Notizen, Seiten und Listen aus Nexora. Seiten sind Markdown. Mit search_notes suchen, mit read_page lesen, Listenpunkte mit list_items.".into()
+            "Notizen, Seiten und Listen aus Nexora. Seiten sind Markdown. Mit search_notes suchen, mit read_page lesen, Listenpunkte mit list_items. Je nach Freigabe: Felder einer Liste mit update_fields einrichten, fehlende Auswahlwerte mit new_values beim Setzen anlegen, mit move verschieben. Löschen geht nicht.".into()
         } else {
             "Der Zugriff ist in Nexora ausgeschaltet. Bitte den Nutzer, ihn unter Einstellungen → KI freizugeben.".into()
         }
@@ -166,7 +167,13 @@ fn error(id: Value, code: i64, message: &str, data: Option<Value>) -> Value {
     }
 }
 
-const ALL_TOOLS: [&str; 8] = ["search_notes", "list_children", "read_page", "list_items", "create_page", "create_item", "update_page", "update_item"];
+const ALL_TOOLS: [&str; 13] = [
+    "search_notes", "list_children", "read_page", "list_items", "create_page", "create_section", "create_item", "create_list", "update_page", "update_item",
+    "update_fields", "move", "add_comment",
+];
+// Gleiche Vorlage wie in der App (fields.js)
+const LOP_FIELDS: &str = include_str!("../../src/lop-felder.json");
+const FIELD_TYPES: [&str; 11] = ["text", "number", "select", "multi", "date", "person", "checkbox", "link", "status", "nr", "repeat"];
 
 fn tool(name: &str, title: &str, description: &str, props: Value, required: &[&str], read_only: bool, destructive: bool) -> Value {
     json!({
@@ -206,11 +213,16 @@ fn tool_list(r: Rights) -> Vec<Value> {
             "title": { "type": "string" },
             "body": { "type": "string", "description": "Inhalt als Markdown" },
         }), &["parent_id", "title"], false, false));
+        list.push(tool("create_section", "Abschnitt anlegen", "Legt einen neuen Abschnitt in einem Notizbuch oder Abschnitt an.", json!({
+            "parent_id": { "type": "string", "description": "ID von Notizbuch oder Abschnitt" },
+            "title": { "type": "string" },
+        }), &["parent_id", "title"], false, false));
         list.push(tool("create_item", "Listenpunkt anlegen", "Legt einen neuen Punkt in einer Liste an. Felder nach Name oder ID, Auswahlwerte nach ihrem Namen, Datum als JJJJ-MM-TT; read_page auf die Liste zeigt die Felder.", json!({
             "list_id": { "type": "string" },
             "title": { "type": "string" },
             "body": { "type": "string", "description": "Text des Punkts als Markdown" },
             "fields": { "type": "object", "description": "z. B. {\"Priorität\": \"Hoch\", \"Fällig\": \"2026-12-24\"}" },
+            "new_values": { "type": "boolean", "description": "Fehlende Auswahlwerte (Status, Auswahl, Mehrfachauswahl) gleich anlegen. Braucht das Recht Listen einrichten" },
         }), &["list_id", "title"], false, false));
     }
     if r.edit {
@@ -226,22 +238,46 @@ fn tool_list(r: Rights) -> Vec<Value> {
             "body": { "type": "string" },
             "append": { "type": "string" },
             "fields": { "type": "object" },
+            "new_values": { "type": "boolean", "description": "Fehlende Auswahlwerte gleich anlegen, wie bei create_item" },
         }), &["id"], false, true));
+        list.push(tool("move", "Verschieben", "Verschiebt eine Seite, eine Liste oder einen Abschnitt in ein Notizbuch, einen Abschnitt oder unter eine Seite, einen Listenpunkt in eine andere Liste. Dort bekommt er eine neue Nummer. Zwischen Team-Notizbüchern und anderen geht es nicht.", json!({
+            "id": { "type": "string", "description": "Was verschoben wird" },
+            "to": { "type": "string", "description": "ID des neuen Orts" },
+        }), &["id", "to"], false, false));
+        list.push(tool("add_comment", "Kommentar schreiben", "Schreibt einen Kommentar an einen Listenpunkt. Im Verlauf steht, dass er über MCP kam.", json!({
+            "id": { "type": "string", "description": "ID des Listenpunkts" },
+            "text": { "type": "string" },
+        }), &["id", "text"], false, false));
+    }
+    if r.setup {
+        list.push(tool("create_list", "Liste anlegen", "Legt eine neue Liste an, mit den LOP-Feldern (Nummer, Status, Priorität, Fällig, Zuständig, Wiedervorlage, Tags, Wiederholung) oder nur mit Status.", json!({
+            "parent_id": { "type": "string", "description": "ID von Notizbuch, Abschnitt oder Seite" },
+            "title": { "type": "string" },
+            "template": { "type": "string", "enum": ["lop", "leer"], "description": "Standard lop" },
+            "prefix": { "type": "string", "description": "Vorsatz der Nummern, z. B. LOP für LOP-001" },
+        }), &["parent_id", "title"], false, false));
+        list.push(tool("update_fields", "Felder einrichten", "Legt Felder einer Liste an, benennt sie um und pflegt Auswahlwerte (anlegen, umbenennen, Farbe). Löschen und den Typ ändern geht nur in Nexora.", json!({
+            "list_id": { "type": "string" },
+            "add": { "type": "array", "description": "Neue Felder, z. B. [{\"name\": \"Standort\", \"type\": \"select\", \"options\": [\"Halle 1\", \"Halle 2\"]}]. Typen: text, number, select, multi, date, person, checkbox, link, status, nr, repeat", "items": { "type": "object" } },
+            "rename": { "type": "object", "description": "Felder umbenennen, z. B. {\"Fällig\": \"Termin\"}" },
+            "options": { "type": "object", "description": "Auswahlwerte je Feld, z. B. {\"Priorität\": {\"add\": [\"Sofort\"], \"rename\": {\"Mittel\": \"Normal\"}, \"color\": {\"Sofort\": \"rot\"}}}. Farben: grau, blau, petrol, grün, gelb, orange, rot, rosa oder #rrggbb" },
+        }), &["list_id"], false, false));
     }
     list
 }
 
 // Die Werkzeuge selbst prüfen ihr Recht: die Liste kann das Programm noch von vorhin kennen
 fn call_tool(path: &Path, name: &str, args: &Value) -> Result<Value, String> {
-    let write = name.starts_with("create_") || name.starts_with("update_");
+    let write = !matches!(name, "search_notes" | "list_children" | "read_page" | "list_items");
     let db = open(path, write)?;
     let r = rights(&db);
     if !r.enabled {
         return Err("Der Zugriff ist in Nexora ausgeschaltet (Einstellungen → KI).".into());
     }
     let allowed = match name {
-        "create_page" | "create_item" => r.create,
-        "update_page" | "update_item" => r.edit,
+        "create_page" | "create_item" | "create_section" => r.create,
+        "update_page" | "update_item" | "move" | "add_comment" => r.edit,
+        "create_list" | "update_fields" => r.setup,
         _ => r.read,
     };
     if !allowed {
@@ -252,8 +288,13 @@ fn call_tool(path: &Path, name: &str, args: &Value) -> Result<Value, String> {
         "list_children" => list_children(&db, r, args),
         "read_page" => read_page(&db, r, args),
         "list_items" => list_items(&db, r, args),
-        "create_page" => create_page(&db, r, args),
+        "create_page" => locked(&db, || create_page(&db, r, args)),
+        "create_section" => locked(&db, || create_section(&db, r, args)),
         "create_item" => locked(&db, || create_item(&db, r, args)),
+        "create_list" => locked(&db, || create_list(&db, r, args)),
+        "update_fields" => locked(&db, || update_fields(&db, r, args)),
+        "move" => locked(&db, || move_node(&db, r, args)),
+        "add_comment" => locked(&db, || add_comment(&db, r, args)),
         "update_page" => locked(&db, || update_node(&db, r, args, "page")),
         _ => locked(&db, || update_node(&db, r, args, "row")),
     }
@@ -315,6 +356,20 @@ fn chain(db: &Connection, r: Rights, id: &str) -> Result<Option<Vec<Node>>, Stri
 
 fn visible(db: &Connection, r: Rights, id: &str) -> Result<Vec<Node>, String> {
     chain(db, r, id)?.ok_or_else(|| format!("Eintrag {id} nicht gefunden oder nicht freigegeben"))
+}
+
+// Team-Notizbuch dieses Wurzeleintrags: sein Recht, sonst None. Ohne Tabelle (alte Datenbank) gibt es keine
+fn team_level(db: &Connection, root: &Node) -> Option<String> {
+    db.query_row("SELECT level FROM team_notebooks WHERE id = ?1", [&root.id], |r| r.get(0)).optional().unwrap_or(None)
+}
+
+// Wie READ_ONLY in db.js: in Team-Notizbüchern, die man nur lesen darf, schreibt nur der Abgleich
+fn target(db: &Connection, r: Rights, id: &str) -> Result<Vec<Node>, String> {
+    let nodes = visible(db, r, id)?;
+    if team_level(db, &nodes[0]).as_deref() == Some("read") {
+        return Err(format!("„{}“ ist ein Team-Notizbuch, das du nur lesen darfst.", nodes[0].title));
+    }
+    Ok(nodes)
 }
 
 fn path_text(nodes: &[Node]) -> String {
@@ -578,7 +633,7 @@ fn note(db: &Connection, id: &str, text: &str) -> Result<(), String> {
 fn create_page(db: &Connection, r: Rights, args: &Value) -> Result<Value, String> {
     input_ok(args)?;
     let parent = text_arg(args, "parent_id")?;
-    let nodes = visible(db, r, parent)?;
+    let nodes = target(db, r, parent)?;
     if !matches!(nodes.last().unwrap().kind.as_str(), "notebook" | "section" | "page") {
         return Err("Seiten gehören in ein Notizbuch, einen Abschnitt oder unter eine Seite".into());
     }
@@ -642,10 +697,14 @@ fn is_date(s: &str) -> bool {
 }
 
 // Felder aus der Eingabe in props übernehmen; neue Tags kommen in die Liste, wie in Nexora selbst
-fn apply_fields(list: &mut Node, props: &mut Map<String, Value>, input: &Value) -> Result<Vec<String>, String> {
+// fresh: fehlende Auswahlwerte gleich anlegen (Recht Listen einrichten)
+fn apply_fields(list: &mut Node, props: &mut Map<String, Value>, input: &Value, fresh: bool) -> Result<Vec<String>, String> {
     let mut changed = Vec::new();
     let Some(input) = input.as_object() else { return Ok(changed) };
     for (key, value) in input {
+        if fresh && !value.is_null() {
+            add_options(list, key, value)?;
+        }
         let fields = fields_of(list);
         let field = find_field(&fields, key).ok_or_else(|| {
             let names: Vec<&str> = fields.iter().filter_map(|f| f["name"].as_str()).collect();
@@ -687,7 +746,9 @@ fn locked(db: &Connection, f: impl FnOnce() -> Result<Value, String>) -> Result<
 
 fn create_item(db: &Connection, r: Rights, args: &Value) -> Result<Value, String> {
     input_ok(args)?;
+    let fresh = new_values(r, args)?;
     let mut list = list_of(db, r, text_arg(args, "list_id")?)?;
+    target(db, r, &list.id)?;
     let title = text_arg(args, "title")?;
     let mut props = Map::new();
     let fields = fields_of(&list);
@@ -697,18 +758,10 @@ fn create_item(db: &Connection, r: Rights, args: &Value) -> Result<Value, String
             props.insert(id.to_string(), first["id"].clone());
         }
     }
-    apply_fields(&mut list, &mut props, &args["fields"])?;
+    apply_fields(&mut list, &mut props, &args["fields"], fresh)?;
     let mut nr = None;
     if fields.iter().any(|f| f["type"] == "nr") {
-        // Wie reserveSql in nodewrite.js: auch schon vergebene Nummern zählen, samt Papierkorb
-        let used: i64 = db
-            .query_row(
-                "SELECT COALESCE(MAX(CASE WHEN json_valid(props) THEN CAST(json_extract(props, '$.nr') AS INTEGER) END), 0) FROM nodes WHERE parent_id = ?1 AND kind = 'row'",
-                [&list.id],
-                |row| row.get(0),
-            )
-            .map_err(|e| e.to_string())?;
-        let next = list.config["nextNr"].as_i64().unwrap_or(1).max(used + 1);
+        let next = next_nr(db, &list)?;
         props.insert("nr".into(), json!(next));
         list.config["nextNr"] = json!(next + 1);
         nr = Some(shown(&json!({ "type": "nr" }), &json!(next), &list));
@@ -722,7 +775,8 @@ fn create_item(db: &Connection, r: Rights, args: &Value) -> Result<Value, String
 fn update_node(db: &Connection, r: Rights, args: &Value, kind: &str) -> Result<Value, String> {
     input_ok(args)?;
     let id = text_arg(args, "id")?;
-    let mut nodes = visible(db, r, id)?;
+    let fresh = new_values(r, args)?;
+    let mut nodes = target(db, r, id)?;
     let node = nodes.pop().unwrap();
     if node.kind != kind {
         return Err(format!("{id} ist vom Typ {}, das passende Werkzeug ist ein anderes", node.kind));
@@ -763,7 +817,7 @@ fn update_node(db: &Connection, r: Rights, args: &Value, kind: &str) -> Result<V
         let Some(owner) = list.as_mut().filter(|l| l.kind == "database") else {
             return Err("Felder gibt es nur bei Listenpunkten in einer Liste".into());
         };
-        changed.extend(apply_fields(owner, &mut props, &args["fields"])?);
+        changed.extend(apply_fields(owner, &mut props, &args["fields"], fresh)?);
     }
     if changed.is_empty() {
         return Err("Nichts zu ändern: title, body, append oder fields angeben".into());
@@ -778,6 +832,279 @@ fn update_node(db: &Connection, r: Rights, args: &Value, kind: &str) -> Result<V
     }
     note(db, id, &format!("Über MCP geändert: {}", changed.join(", ")))?;
     Ok(json!({ "id": id, "changed": changed }))
+}
+
+// Nächste freie Nummer einer Liste. Wie reserveSql in nodewrite.js: auch schon vergebene zählen, samt Papierkorb
+fn next_nr(db: &Connection, list: &Node) -> Result<i64, String> {
+    let used: i64 = db
+        .query_row(
+            "SELECT COALESCE(MAX(CASE WHEN json_valid(props) THEN CAST(json_extract(props, '$.nr') AS INTEGER) END), 0) FROM nodes WHERE parent_id = ?1 AND kind = 'row'",
+            [&list.id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(list.config["nextNr"].as_i64().unwrap_or(1).max(used + 1))
+}
+
+fn new_values(r: Rights, args: &Value) -> Result<bool, String> {
+    let on = args["new_values"].as_bool() == Some(true);
+    if on && !r.setup {
+        return Err("Neue Auswahlwerte anzulegen braucht das Recht Listen einrichten (Einstellungen → KI).".into());
+    }
+    Ok(on)
+}
+
+fn short_id() -> String {
+    new_id()[..8].to_string()
+}
+
+fn clean_name(text: &str, what: &str) -> Result<String, String> {
+    let t = text.trim();
+    if t.is_empty() || t.chars().count() > 100 {
+        return Err(format!("{what} fehlt oder ist länger als 100 Zeichen"));
+    }
+    Ok(t.to_string())
+}
+
+// Farben wie CHIP_COLORS in fields.js, auch mit deutschem Namen
+fn color_of(input: &str) -> Result<String, String> {
+    let low = input.trim().to_lowercase().replace('ü', "ue");
+    if ["grau", "blau", "petrol", "gruen", "gelb", "orange", "rot", "rosa"].contains(&low.as_str())
+        || (low.len() == 7 && low.starts_with('#') && low[1..].chars().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Ok(low);
+    }
+    Err(format!("Farbe „{input}“ gibt es nicht. Möglich sind Grau, Blau, Petrol, Grün, Gelb, Orange, Rot, Rosa oder #rrggbb"))
+}
+
+fn same_name(a: &Value, b: &str) -> bool {
+    a.as_str().is_some_and(|x| x.to_lowercase() == b.to_lowercase())
+}
+
+// Fehlende Auswahlwerte eines Felds anlegen, wie „Neuer Wert“ in Nexora
+fn add_options(list: &mut Node, key: &str, value: &Value) -> Result<(), String> {
+    let Some(fields) = list.config["fields"].as_array_mut() else { return Ok(()) };
+    let low = key.to_lowercase();
+    let Some(field) = fields.iter_mut().find(|f| f["id"] == key || same_name(&f["name"], &low)) else { return Ok(()) };
+    if !matches!(field["type"].as_str(), Some("status" | "select" | "multi")) || field["id"] == "tags" {
+        return Ok(());
+    }
+    let wanted = value.as_array().cloned().unwrap_or_else(|| vec![value.clone()]);
+    for w in wanted {
+        let Some(name) = w.as_str() else { continue };
+        let options = field["options"].as_array().cloned().unwrap_or_default();
+        if options.iter().any(|o| o["id"] == w || same_name(&o["name"], name)) {
+            continue;
+        }
+        let name = clean_name(name, "Auswahlwert")?;
+        let mut options = options;
+        options.push(json!({ "id": short_id(), "name": name, "color": "grau" }));
+        field["options"] = Value::Array(options);
+    }
+    Ok(())
+}
+
+fn create_section(db: &Connection, r: Rights, args: &Value) -> Result<Value, String> {
+    input_ok(args)?;
+    let parent = text_arg(args, "parent_id")?;
+    let nodes = target(db, r, parent)?;
+    if !matches!(nodes.last().unwrap().kind.as_str(), "notebook" | "section") {
+        return Err("Abschnitte gehören in ein Notizbuch oder einen Abschnitt".into());
+    }
+    let title = clean_name(text_arg(args, "title")?, "Titel")?;
+    let id = new_id();
+    insert_node(db, &id, parent, "section", &title, "", None)?;
+    Ok(json!({ "id": id, "created": true }))
+}
+
+fn create_list(db: &Connection, r: Rights, args: &Value) -> Result<Value, String> {
+    input_ok(args)?;
+    let parent = text_arg(args, "parent_id")?;
+    let nodes = target(db, r, parent)?;
+    if !matches!(nodes.last().unwrap().kind.as_str(), "notebook" | "section" | "page") {
+        return Err("Listen gehören in ein Notizbuch, einen Abschnitt oder unter eine Seite".into());
+    }
+    let title = clean_name(text_arg(args, "title")?, "Titel")?;
+    let lop: Value = serde_json::from_str(LOP_FIELDS).map_err(|e| e.to_string())?;
+    let (fields, prefix) = match args["template"].as_str().unwrap_or("lop") {
+        "lop" => (lop.clone(), args["prefix"].as_str().unwrap_or("LOP")),
+        "leer" => (json!([lop[1].clone()]), args["prefix"].as_str().unwrap_or("")),
+        other => return Err(format!("Vorlage „{other}“ gibt es nicht, möglich sind lop und leer")),
+    };
+    if prefix.chars().count() > 20 || prefix.chars().any(char::is_whitespace) {
+        return Err("Der Vorsatz darf höchstens 20 Zeichen ohne Leerzeichen haben".into());
+    }
+    let config = json!({ "fields": fields, "prefix": prefix, "nextNr": 1, "view": "table", "hideDone": true });
+    let id = new_id();
+    insert_node(db, &id, parent, "database", &title, "", None)?;
+    db.execute("UPDATE nodes SET config = ?1 WHERE id = ?2", params![config.to_string(), id]).map_err(|e| e.to_string())?;
+    Ok(json!({ "id": id, "created": true, "fields": fields.as_array().map(|f| f.iter().map(|x| x["name"].clone()).collect::<Vec<_>>()) }))
+}
+
+fn update_fields(db: &Connection, r: Rights, args: &Value) -> Result<Value, String> {
+    input_ok(args)?;
+    let nodes = target(db, r, text_arg(args, "list_id")?)?;
+    let list = nodes.last().unwrap();
+    if list.kind != "database" {
+        return Err(format!("{} ist keine Liste", list.id));
+    }
+    let mut fields = fields_of(list);
+    let mut changed: Vec<String> = Vec::new();
+    let index = |fields: &[Value], key: &str| {
+        fields.iter().position(|f| f["id"] == key || same_name(&f["name"], key)).ok_or_else(|| format!("Feld „{key}“ gibt es nicht"))
+    };
+    let taken = |fields: &[Value], name: &str, except: Option<usize>| fields.iter().enumerate().any(|(i, f)| Some(i) != except && same_name(&f["name"], name));
+    for add in args["add"].as_array().into_iter().flatten() {
+        let name = clean_name(add["name"].as_str().unwrap_or_default(), "Feldname")?;
+        let ty = add["type"].as_str().unwrap_or_default();
+        if !FIELD_TYPES.contains(&ty) {
+            return Err(format!("Feldtyp „{ty}“ geht nicht, möglich sind: {}", FIELD_TYPES.join(", ")));
+        }
+        if taken(&fields, &name, None) {
+            return Err(format!("Ein Feld „{name}“ gibt es schon"));
+        }
+        if ["status", "nr", "repeat"].contains(&ty) && fields.iter().any(|f| f["type"] == ty) {
+            return Err(format!("Ein Feld vom Typ {ty} hat diese Liste schon"));
+        }
+        // Nummer und Wiederholung lesen feste IDs, wie in Nexora
+        let id = match ty {
+            "nr" | "repeat" if !fields.iter().any(|f| f["id"] == ty) => ty.to_string(),
+            _ => short_id(),
+        };
+        let mut field = json!({ "id": id, "name": name, "type": ty });
+        if matches!(ty, "status" | "select" | "multi") {
+            let mut options: Vec<Value> = Vec::new();
+            for o in add["options"].as_array().into_iter().flatten() {
+                let n = clean_name(o.as_str().unwrap_or_default(), "Auswahlwert")?;
+                if !options.iter().any(|x| same_name(&x["name"], &n)) {
+                    options.push(json!({ "id": short_id(), "name": n, "color": "grau" }));
+                }
+            }
+            if ty == "status" {
+                if options.is_empty() {
+                    options.push(json!({ "id": short_id(), "name": "Offen", "color": "grau" }));
+                }
+                if !options.iter().any(|x| same_name(&x["name"], "Erledigt")) {
+                    options.push(json!({ "id": short_id(), "name": "Erledigt", "color": "gruen", "done": true }));
+                }
+            }
+            field["options"] = Value::Array(options);
+        }
+        fields.push(field);
+        changed.push(format!("Feld „{name}“ angelegt"));
+    }
+    for (old, new) in args["rename"].as_object().into_iter().flatten() {
+        let i = index(&fields, old)?;
+        let new = clean_name(new.as_str().unwrap_or_default(), "Neuer Feldname")?;
+        if taken(&fields, &new, Some(i)) {
+            return Err(format!("Ein Feld „{new}“ gibt es schon"));
+        }
+        changed.push(format!("Feld „{}“ heißt jetzt „{new}“", fields[i]["name"].as_str().unwrap_or_default()));
+        fields[i]["name"] = json!(new);
+    }
+    for (key, ops) in args["options"].as_object().into_iter().flatten() {
+        let i = index(&fields, key)?;
+        let field_name = fields[i]["name"].as_str().unwrap_or_default().to_string();
+        if !matches!(fields[i]["type"].as_str(), Some("status" | "select" | "multi")) {
+            return Err(format!("Feld „{field_name}“ hat keine Auswahlwerte"));
+        }
+        let tags = fields[i]["id"] == "tags";
+        let mut options = fields[i]["options"].as_array().cloned().unwrap_or_default();
+        let at = |options: &[Value], name: &str| options.iter().position(|o| same_name(&o["name"], name));
+        for n in ops["add"].as_array().into_iter().flatten() {
+            let n = clean_name(n.as_str().unwrap_or_default(), "Auswahlwert")?;
+            if at(&options, &n).is_none() {
+                // Bei Tags ist die ID der Name selbst
+                options.push(json!({ "id": if tags { n.clone() } else { short_id() }, "name": n, "color": "grau" }));
+                changed.push(format!("{field_name}: „{n}“ angelegt"));
+            }
+        }
+        for (old, new) in ops["rename"].as_object().into_iter().flatten() {
+            let j = at(&options, old).ok_or_else(|| format!("{field_name}: „{old}“ gibt es nicht"))?;
+            let new = clean_name(new.as_str().unwrap_or_default(), "Neuer Name")?;
+            if at(&options, &new).is_some_and(|k| k != j) {
+                return Err(format!("{field_name}: „{new}“ gibt es schon"));
+            }
+            if tags {
+                return Err("Tags lassen sich nur in Nexora umbenennen, weil ihr Name zugleich der gespeicherte Wert ist".into());
+            }
+            options[j]["name"] = json!(new);
+            changed.push(format!("{field_name}: „{old}“ heißt jetzt „{new}“"));
+        }
+        for (name, color) in ops["color"].as_object().into_iter().flatten() {
+            let j = at(&options, name).ok_or_else(|| format!("{field_name}: „{name}“ gibt es nicht"))?;
+            options[j]["color"] = json!(color_of(color.as_str().unwrap_or_default())?);
+            changed.push(format!("{field_name}: Farbe von „{name}“"));
+        }
+        fields[i]["options"] = Value::Array(options);
+    }
+    if changed.is_empty() {
+        return Err("Nichts zu ändern: add, rename oder options angeben".into());
+    }
+    let mut config = list.config.clone();
+    config["fields"] = Value::Array(fields);
+    db.execute("UPDATE nodes SET config = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?2", params![config.to_string(), list.id])
+        .map_err(|e| e.to_string())?;
+    note(db, &list.id, &format!("Über MCP: {}", changed.join(", ")))?;
+    Ok(json!({ "id": list.id, "changed": changed }))
+}
+
+fn move_node(db: &Connection, r: Rights, args: &Value) -> Result<Value, String> {
+    let id = text_arg(args, "id")?;
+    let from = target(db, r, id)?;
+    let dest = target(db, r, text_arg(args, "to")?)?;
+    let (node, goal) = (from.last().unwrap(), dest.last().unwrap());
+    let fits = match node.kind.as_str() {
+        "row" => goal.kind == "database",
+        "page" | "database" => matches!(goal.kind.as_str(), "notebook" | "section" | "page"),
+        "section" => matches!(goal.kind.as_str(), "notebook" | "section"),
+        _ => false,
+    };
+    if !fits {
+        return Err(format!("{} lässt sich nicht nach „{}“ ({}) verschieben. Punkte gehören in Listen, Abschnitte in Notizbücher oder Abschnitte", node.kind, goal.title, goal.kind));
+    }
+    if dest.iter().any(|n| n.id == node.id) {
+        return Err("Ein Eintrag lässt sich nicht in sich selbst verschieben".into());
+    }
+    if node.parent.as_deref() == Some(goal.id.as_str()) {
+        return Err(format!("„{}“ liegt schon dort", node.title));
+    }
+    if from[0].id != dest[0].id && (team_level(db, &from[0]).is_some() || team_level(db, &dest[0]).is_some()) {
+        return Err("Zwischen einem Team-Notizbuch und anderen Notizbüchern bitte in Nexora verschieben.".into());
+    }
+    let mut props = node.props.clone();
+    let mut nr = None;
+    if node.kind == "row" && fields_of(goal).iter().any(|f| f["type"] == "nr") {
+        let next = next_nr(db, goal)?;
+        props["nr"] = json!(next);
+        db.execute("UPDATE nodes SET config = json_set(config, '$.nextNr', ?1) WHERE id = ?2", params![next + 1, goal.id]).map_err(|e| e.to_string())?;
+        nr = Some(shown(&json!({ "type": "nr" }), &json!(next), goal));
+    }
+    db.execute(
+        "UPDATE nodes SET parent_id = ?1, props = CASE WHEN kind = 'row' THEN ?2 ELSE props END, sort = CAST(strftime('%s', 'now') AS REAL) * 1000,
+         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3",
+        params![goal.id, props.to_string(), node.id],
+    )
+    .map_err(|e| e.to_string())?;
+    let was = path_text(&from[..from.len() - 1]);
+    note(db, &node.id, &format!("Über MCP verschoben: {was} → {}", path_text(&dest)))?;
+    Ok(json!({ "id": node.id, "moved_to": path_text(&dest), "nr": nr }))
+}
+
+fn add_comment(db: &Connection, r: Rights, args: &Value) -> Result<Value, String> {
+    let nodes = target(db, r, text_arg(args, "id")?)?;
+    let node = nodes.last().unwrap();
+    if node.kind != "row" {
+        return Err("Kommentare gibt es nur an Listenpunkten".into());
+    }
+    let text = text_arg(args, "text")?.trim();
+    if text.len() > 20_000 {
+        return Err("Der Kommentar ist zu lang".into());
+    }
+    // Ohne Absender wie ein eigener Kommentar: sonst gälte er im Team als fremd und würde nicht abgeglichen
+    db.execute("INSERT INTO activity (node_id, kind, text) VALUES (?1, 'comment', ?2)", params![node.id, text]).map_err(|e| e.to_string())?;
+    note(db, &node.id, "Über MCP kommentiert")?;
+    Ok(json!({ "id": node.id, "commented": true }))
 }
 
 #[cfg(test)]
@@ -803,6 +1130,7 @@ mod tests {
         db.execute_batch(
             "CREATE TABLE nodes (id TEXT PRIMARY KEY, parent_id TEXT, kind TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', props TEXT, config TEXT, locked INTEGER DEFAULT 0, area TEXT, sort REAL NOT NULL DEFAULT 0, created_at TEXT, updated_at TEXT NOT NULL DEFAULT '', deleted_at TEXT);
              CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE team_notebooks (id TEXT PRIMARY KEY, level TEXT NOT NULL);
              CREATE TABLE activity (id INTEGER PRIMARY KEY AUTOINCREMENT, node_id TEXT, kind TEXT, text TEXT, created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')));
              CREATE VIRTUAL TABLE search USING fts5(id UNINDEXED, title, body, extra, tokenize = 'trigram remove_diacritics 1');
              CREATE TRIGGER s_ai AFTER INSERT ON nodes BEGIN INSERT INTO search (id, title, body, extra) VALUES (new.id, new.title, new.body, ''); END;
@@ -853,6 +1181,123 @@ Mehr', 3);
         let r = s.handle(&format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{{{META}}}}}"#)).unwrap();
         assert_eq!(r["result"]["ttlMs"], 0);
         r["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn einrichten_verschieben_kommentieren() {
+        let f = fixture("setup", Some(r#"{"enabled":true,"read":true,"create":true,"edit":true}"#));
+        let mut s = server(&f);
+        let db = || Connection::open(&f.path).unwrap();
+        let config = |id: &str| -> Value { serde_json::from_str(&db().query_row("SELECT config FROM nodes WHERE id = ?1", [id], |r| r.get::<_, String>(0)).unwrap()).unwrap() };
+        // Ohne das Recht Listen einrichten: weder Werkzeuge noch neue Werte
+        assert!(!names(&mut s).contains(&"update_fields".to_string()));
+        assert!(call(&mut s, "update_fields", json!({ "list_id": "lst", "add": [{ "name": "Ort", "type": "text" }] })).0);
+        let (err, text) = call(&mut s, "create_item", json!({ "list_id": "lst", "title": "x", "fields": { "Priorität": "Sofort" }, "new_values": true }));
+        assert!(err && text.as_str().unwrap().contains("Listen einrichten"));
+
+        db().execute("UPDATE settings SET value = ?1 WHERE key = 'mcp'", [r#"{"enabled":true,"read":true,"create":true,"edit":true,"setup":true}"#]).unwrap();
+        assert!(names(&mut s).iter().any(|n| n == "update_fields") && names(&mut s).iter().any(|n| n == "create_list"));
+
+        // Felder anlegen, umbenennen, Auswahlwerte pflegen
+        let (err, v) = call(&mut s, "update_fields", json!({ "list_id": "lst",
+            "add": [{ "name": "Standort", "type": "select", "options": ["Halle 1", "Halle 2", "halle 1"] }, { "name": "Wiederholung", "type": "repeat" }],
+            "rename": { "Fällig": "Termin" },
+            "options": { "Priorität": { "add": ["Sofort"], "rename": { "Niedrig": "Später" }, "color": { "Sofort": "Grün" } } } }));
+        assert!(!err, "{v}");
+        let fields = config("lst")["fields"].as_array().unwrap().clone();
+        let field = |name: &str| fields.iter().find(|f| f["name"] == name).unwrap().clone();
+        assert_eq!(field("Standort")["options"].as_array().unwrap().len(), 2, "doppelte Namen nur einmal");
+        assert_eq!(field("Wiederholung")["id"], "repeat");
+        assert_eq!(field("Termin")["id"], "due", "Umbenennen behält die ID, die Werte bleiben");
+        let prio = field("Priorität")["options"].as_array().unwrap().clone();
+        assert_eq!(prio.iter().map(|o| o["name"].as_str().unwrap()).collect::<Vec<_>>(), ["Hoch", "Später", "Sofort"]);
+        assert_eq!(prio[2]["color"], "gruen");
+        assert_eq!(prio[1]["id"], "niedrig");
+        // Fehler: Name doppelt, falscher Typ, Abhängigkeit, zweiter Status, Löschen gibt es nicht, falsche Farbe, Tags umbenennen
+        for bad in [
+            json!({ "add": [{ "name": "status", "type": "text" }] }), json!({ "add": [{ "name": "A", "type": "deps" }] }),
+            json!({ "add": [{ "name": "Zweiter", "type": "status" }] }), json!({ "add": [{ "name": "A", "type": "nichts" }] }),
+            json!({ "rename": { "Termin": "Priorität" } }), json!({ "rename": { "Gibtsnicht": "B" } }), json!({ "options": { "Termin": { "add": ["x"] } } }),
+            json!({ "options": { "Priorität": { "color": { "Hoch": "lila" } } } }), json!({ "options": { "Tags": { "add": ["neu"], "rename": { "neu": "alt" } } } }),
+            json!({ "remove": ["Termin"] }), json!({ "add": [{ "name": " ", "type": "text" }] }),
+        ] {
+            let mut a = bad.clone();
+            a["list_id"] = json!("lst");
+            assert!(call(&mut s, "update_fields", a).0, "{bad}");
+        }
+        assert_eq!(config("lst")["fields"].as_array().unwrap().len(), fields.len(), "nach Fehlern unverändert");
+
+        // Neue Auswahlwerte beim Setzen
+        let (err, v) = call(&mut s, "create_item", json!({ "list_id": "lst", "title": "Lager", "fields": { "Standort": "Halle 3", "Status": "Offen" }, "new_values": true }));
+        assert!(!err, "{v}");
+        assert!(config("lst")["fields"].as_array().unwrap().iter().any(|f| f["name"] == "Standort" && f["options"].as_array().unwrap().iter().any(|o| o["name"] == "Halle 3")));
+        assert!(call(&mut s, "create_item", json!({ "list_id": "lst", "title": "x", "fields": { "Standort": "Halle 4" } })).0, "ohne new_values weiter ein Fehler");
+
+        // Liste und Abschnitt anlegen
+        let (err, v) = call(&mut s, "create_section", json!({ "parent_id": "nb", "title": "Projekte" }));
+        assert!(!err, "{v}");
+        let sec = v["id"].as_str().unwrap().to_string();
+        assert!(call(&mut s, "create_section", json!({ "parent_id": "p1", "title": "x" })).0, "nicht unter Seiten");
+        let (err, v) = call(&mut s, "create_list", json!({ "parent_id": sec, "title": "Neue LOP", "prefix": "NEU" }));
+        assert!(!err, "{v}");
+        let neu = v["id"].as_str().unwrap().to_string();
+        let c = config(&neu);
+        assert_eq!((c["prefix"].as_str(), c["nextNr"].as_i64(), c["fields"].as_array().unwrap().len()), (Some("NEU"), Some(1), 8));
+        let (_, v) = call(&mut s, "create_list", json!({ "parent_id": "nb", "title": "Leer", "template": "leer" }));
+        assert_eq!(config(v["id"].as_str().unwrap())["fields"].as_array().unwrap().len(), 1);
+        assert!(call(&mut s, "create_list", json!({ "parent_id": "nb", "title": "x", "template": "kanban" })).0);
+
+        // Verschieben: Punkt in die neue Liste bekommt dort Nummer 1, Seite in den Abschnitt
+        let (err, v) = call(&mut s, "move", json!({ "id": "r1", "to": neu }));
+        assert!(!err, "{v}");
+        assert_eq!(v["nr"], "NEU-001");
+        assert_eq!(config(&neu)["nextNr"], 2);
+        let (_, v) = call(&mut s, "read_page", json!({ "id": "r1" }));
+        assert_eq!(v["fields"]["Status"], "Offen");
+        assert!(!call(&mut s, "move", json!({ "id": "p1", "to": sec })).0);
+        for (id, to) in [("r1", "sec"), ("p1", "lst"), ("nb", "sec"), (sec.as_str(), sec.as_str()), ("p1", sec.as_str()), ("pp", "sec")] {
+            assert!(call(&mut s, "move", json!({ "id": id, "to": to })).0, "{id} nach {to}");
+        }
+
+        // Kommentar ohne Absender, im Verlauf gekennzeichnet
+        assert!(!call(&mut s, "add_comment", json!({ "id": "r1", "text": "Bitte bis Freitag" })).0);
+        assert!(call(&mut s, "add_comment", json!({ "id": "p1", "text": "x" })).0, "nur an Punkten");
+        assert!(call(&mut s, "add_comment", json!({ "id": "r1", "text": "  " })).0);
+        let (_, v) = call(&mut s, "read_page", json!({ "id": "r1" }));
+        assert_eq!(v["comments"].as_array().unwrap().last().unwrap()["text"], "Bitte bis Freitag");
+        let traces: Vec<String> = db().prepare("SELECT text FROM activity WHERE node_id = 'r1' AND kind = 'change' ORDER BY id").unwrap().query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+        assert!(traces.iter().any(|t| t == "Über MCP verschoben: Arbeit / Offene Punkte → Arbeit / Projekte / Neue LOP"), "{traces:?}");
+        assert!(traces.iter().any(|t| t == "Über MCP kommentiert"));
+    }
+
+    #[test]
+    fn team_nur_lesen() {
+        let f = fixture("team", Some(r#"{"enabled":true,"read":true,"create":true,"edit":true,"setup":true}"#));
+        let mut s = server(&f);
+        let db = Connection::open(&f.path).unwrap();
+        db.execute_batch("INSERT INTO team_notebooks (id, level) VALUES ('nb', 'read');
+            INSERT INTO nodes (id, kind, title, sort) VALUES ('nb2', 'notebook', 'Eigenes', 3);
+            INSERT INTO nodes (id, parent_id, kind, title, sort) VALUES ('s2', 'nb2', 'section', 'Ablage', 1);").unwrap();
+        let before: i64 = db.query_row("SELECT COUNT(*) + SUM(length(COALESCE(props, '')) + length(COALESCE(config, '')) + length(body)) FROM nodes", [], |r| r.get(0)).unwrap();
+        let tries = [
+            ("create_page", json!({ "parent_id": "sec", "title": "x" })), ("create_section", json!({ "parent_id": "nb", "title": "x" })),
+            ("create_item", json!({ "list_id": "lst", "title": "x" })), ("create_list", json!({ "parent_id": "nb", "title": "x" })),
+            ("update_page", json!({ "id": "p1", "append": "x" })), ("update_item", json!({ "id": "r1", "title": "x" })),
+            ("update_fields", json!({ "list_id": "lst", "add": [{ "name": "x", "type": "text" }] })), ("add_comment", json!({ "id": "r1", "text": "x" })),
+            ("move", json!({ "id": "p1", "to": "s2" })), ("move", json!({ "id": "p3", "to": "p1" })),
+        ];
+        for (name, args) in tries {
+            let (err, text) = call(&mut s, name, args.clone());
+            assert!(err && text.as_str().unwrap().contains("nur lesen"), "{name} {args}: {text}");
+        }
+        let after: i64 = db.query_row("SELECT COUNT(*) + SUM(length(COALESCE(props, '')) + length(COALESCE(config, '')) + length(body)) FROM nodes", [], |r| r.get(0)).unwrap();
+        assert_eq!(before, after);
+        // Lesen geht weiter; mit Recht Bearbeiten geht es wieder, aber nicht über die Grenze eines Team-Notizbuchs
+        assert!(!call(&mut s, "read_page", json!({ "id": "p1" })).0);
+        db.execute("UPDATE team_notebooks SET level = 'edit'", []).unwrap();
+        assert!(!call(&mut s, "update_item", json!({ "id": "r1", "title": "Drucker neu" })).0);
+        let (err, text) = call(&mut s, "move", json!({ "id": "p1", "to": "s2" }));
+        assert!(err && text.as_str().unwrap().contains("Team-Notizbuch"), "{text}");
     }
 
     #[test]
@@ -912,7 +1357,7 @@ Mehr', 3);
         // Änderung wirkt sofort, auch ohne Neustart des Servers
         let db = Connection::open(&f.path).unwrap();
         db.execute("UPDATE settings SET value = '{\"enabled\":true,\"read\":false,\"create\":true,\"edit\":true}' WHERE key = 'mcp'", []).unwrap();
-        assert_eq!(names(&mut s), ["create_page", "create_item", "update_page", "update_item"]);
+        assert_eq!(names(&mut s), ["create_page", "create_section", "create_item", "update_page", "update_item", "move", "add_comment"]);
         assert!(call(&mut s, "read_page", json!({ "id": "p1" })).0);
         db.execute("UPDATE settings SET value = '{\"enabled\":false,\"read\":true,\"create\":true,\"edit\":true}' WHERE key = 'mcp'", []).unwrap();
         assert!(names(&mut s).is_empty());
