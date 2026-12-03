@@ -4,7 +4,7 @@ import { Chip, FieldEditor, FieldValue } from './Props.jsx'
 import { CommentCount, LastComment, Progress, QuickAdd, RowItem } from './Rows.jsx'
 import { ConfirmButton } from './Overview.jsx'
 import BulkBar from './Bulk.jsx'
-import { bulkChanges, bulkLabel, pick } from './bulk.js'
+import { bulkChanges, bulkLabel, markKey, pick } from './bulk.js'
 import { useApp } from './ctx.js'
 import { rowWindow } from './rowwindow.js'
 import RulesPanel from './Rules.jsx'
@@ -73,7 +73,8 @@ function useRowDrag(rows, onRow, enabled) {
 
 // Auswahl zum gemeinsamen Ändern in Tabelle und Board, nicht in Listen nur zum Lesen. Was nicht mehr zu sehen ist
 // (gefiltert, gelöscht, erledigt), zählt nie mit: sonst würde etwas Unsichtbares geändert
-function useMarks(db, rows) {
+// box: Bereich der Ansicht. Esc hebt die Auswahl auf, Strg+A wählt alles Angezeigte, wenn der Fokus dort oder nirgends ist
+function useMarks(db, rows, box) {
   const canPick = useApp()?.team?.of(db.id)?.level !== 'read'
   const [marked, setMarked] = useState(new Set())
   const lastPick = useRef(null)
@@ -81,6 +82,20 @@ function useMarks(db, rows) {
   useEffect(() => {
     if (picked.length !== marked.size) setMarked(new Set(picked.map((r) => r.id)))
   }, [rows, canPick])
+  const keys = useRef()
+  keys.current = (e) => {
+    const el = box.current
+    const inside = !!el?.offsetParent && (e.target === document.body || el.contains(e.target))
+    const what = markKey(e, { inside, count: canPick ? rows.length : 0, any: marked.size > 0 })
+    if (!what) return
+    e.preventDefault() // Esc beendet dann nicht auch den Fokus-Modus, Strg+A markiert nicht den Text der Seite
+    setMarked(what === 'all' ? new Set(rows.map((r) => r.id)) : new Set())
+  }
+  useEffect(() => {
+    const on = (e) => keys.current(e)
+    addEventListener('keydown', on)
+    return () => removeEventListener('keydown', on)
+  }, [])
   return {
     canPick, picked, marked,
     clear: () => setMarked(new Set()),
@@ -262,7 +277,7 @@ export default function DatabaseView({ db, rows, onOpen, onAdd, onRow, onMany, o
               addOption={addOption}
             />
           )}
-          {config.view === 'list' && <ListView db={db} rows={visible} fields={fields} onOpen={onOpen} onToggle={toggle} drag={!sorts.length} onRow={onRow} />}
+          {config.view === 'list' && <ListView db={db} rows={visible} fields={fields} onOpen={onOpen} onToggle={toggle} drag={!sorts.length} onRow={onRow} onMany={onMany} addOption={addOption} />}
           {config.view === 'kanban' && (
             hasStatus
               ? <KanbanView db={db} rows={visible} fields={fields} onOpen={onOpen} onRow={onRow} onMany={onMany} addOption={addOption} />
@@ -327,7 +342,8 @@ function SortMenu({ x, y, fields, sorts, onSorts, onClose }) {
 }
 
 function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onFields, onOpen, onRow, onMany, addOption }) {
-  const marks = useMarks(db, rows)
+  const box = useRef(null)
+  const marks = useMarks(db, rows, box)
   const { canPick, picked } = marks
   const body = useRef(null)
   const win = useTableWindow(rows, body)
@@ -375,8 +391,9 @@ function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onField
   }
 
   return (
+    <div ref={box}>
+    {picked.length > 0 && <BulkBar db={db} rows={picked} fields={fields} onMany={onMany} onClear={marks.clear} addOption={addOption} />}
     <div className="overflow-x-auto">
-      {picked.length > 0 && <BulkBar db={db} rows={picked} fields={fields} onMany={onMany} onClear={marks.clear} addOption={addOption} />}
       <table className="table-fixed border-collapse" style={{ width: total, minWidth: '100%' }}>
         <colgroup>
           <col style={{ width: first }} />
@@ -478,6 +495,7 @@ function TableView({ db, rows, fields, sorts, onSorts, widths, onWidths, onField
       </table>
       {headMenu && <HeadSortMenu {...headMenu} sorts={sorts} onSorts={onSorts} onClose={closeHead} />}
     </div>
+    </div>
   )
 }
 
@@ -531,15 +549,20 @@ function TitleCell({ row, onOpen, onTitle }) {
   )
 }
 
-function ListView({ db, rows, fields, onOpen, onToggle, drag: canDrag, onRow }) {
+function ListView({ db, rows, fields, onOpen, onToggle, drag: canDrag, onRow, onMany, addOption }) {
   const drag = useRowDrag(rows, onRow, canDrag)
   const more = useMore()
   const sf = statusField(fields)
-  const groups = sf
+  const groups = (sf
     ? [...sf.options.map((o) => ({ key: o.id, label: o, items: rows.filter((r) => r.props?.[sf.id] === o.id) })),
        { key: 'none', label: null, items: rows.filter((r) => !sf.options.some((o) => o.id === r.props?.[sf.id])) }]
-    : [{ key: 'all', label: null, items: rows }]
-  return groups.filter((g) => g.items.length).map((g) => (
+    : [{ key: 'all', label: null, items: rows }]).filter((g) => g.items.length).map((g) => ({ ...g, shown: more.shown(g.key, g.items) }))
+  const box = useRef(null)
+  const marks = useMarks(db, groups.flatMap((g) => g.shown), box) // nur, was zu sehen ist
+  return (
+    <div ref={box}>
+    {marks.picked.length > 0 && <BulkBar db={db} rows={marks.picked} fields={fields} onMany={onMany} onClear={marks.clear} addOption={addOption} />}
+    {groups.map((g) => (
     <section key={g.key} className="mb-6">
       {sf && (
         <h2 className="mb-1.5 flex items-center gap-2 px-2">
@@ -548,11 +571,19 @@ function ListView({ db, rows, fields, onOpen, onToggle, drag: canDrag, onRow }) 
         </h2>
       )}
       <ul className="divide-y divide-line border-y border-line">
-        {more.shown(g.key, g.items).map((r) => <RowItem key={r.id} row={r} db={db} onOpen={onOpen} onToggle={onToggle} drag={{ ...drag.handle(r), ...drag.target(r) }} mark={drag.mark(r)} />)}
+        {g.shown.map((r) => (
+          <RowItem
+            key={r.id} row={r} db={db} onOpen={onOpen} onToggle={onToggle} drag={{ ...drag.handle(r), ...drag.target(r) }}
+            mark={`${drag.mark(r)} ${marks.marked.has(r.id) ? 'bg-accent-soft' : ''}`}
+            lead={marks.canPick && <MarkBox row={r} marks={marks} order={g.shown} />}
+          />
+        ))}
       </ul>
       {more.button(g.key, g.items)}
     </section>
-  ))
+    ))}
+    </div>
+  )
 }
 
 function KanbanView({ db, rows, fields, onOpen, onRow, onMany, addOption }) {
@@ -564,7 +595,8 @@ function KanbanView({ db, rows, fields, onOpen, onRow, onMany, addOption }) {
     const all = rows.filter((r) => (r.props?.[sf.id] ?? (i === 0 ? o.id : null)) === o.id)
     return { o, all, items: more.shown(o.id, all) }
   })
-  const marks = useMarks(db, columns.flatMap((c) => c.items)) // nur, was in einer Spalte zu sehen ist
+  const box = useRef(null)
+  const marks = useMarks(db, columns.flatMap((c) => c.items), box) // nur, was in einer Spalte zu sehen ist
 
   function startDrag(e, row) {
     e.dataTransfer.setData('text/plain', row.id)
@@ -586,7 +618,7 @@ function KanbanView({ db, rows, fields, onOpen, onRow, onMany, addOption }) {
   }
 
   return (
-    <>
+    <div ref={box}>
     {marks.picked.length > 0 && <BulkBar db={db} rows={marks.picked} fields={fields} onMany={onMany} onClear={marks.clear} addOption={addOption} />}
     <div className="flex gap-3 overflow-x-auto pb-4">
       {columns.map(({ o, all, items }) => (
@@ -632,7 +664,7 @@ function KanbanView({ db, rows, fields, onOpen, onRow, onMany, addOption }) {
         </section>
       ))}
     </div>
-    </>
+    </div>
   )
 }
 

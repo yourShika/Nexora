@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { withIds } from './assigned.js'
-import { bulkChanges, bulkFields, oneMessage, pick } from './bulk.js'
+import { bulkChanges, bulkFields, markKey, oneMessage, pick } from './bulk.js'
 import { lopConfig, typedValue } from './fields.js'
 import { findHits, MAX_HITS } from './find.js'
 import { createInOrder, readSettled } from './inorder.js'
@@ -155,4 +155,23 @@ test('Regeln beim gemeinsamen Ändern: höchstens eine Windows-Meldung', () => {
   assert.equal(oneMessage([]), null)
   assert.deepEqual(oneMessage([['Liste', 'Text']]), ['Liste', 'Text'])
   assert.deepEqual(oneMessage(Array(50).fill(['Liste', 'Text'])), ['Nexora', '50 Meldungen durch Regeln. Einzelheiten stehen im Verlauf der Punkte.'])
+})
+
+test('Auswahl per Tastatur: Esc hebt auf, Strg+A wählt alles, aber nie beim Tippen, in Menüs oder anderswo', () => {
+  // Ziel nachgebaut: closest prüft hier nur, ob der Selektor die Art des Elements nennt
+  const at = (kind) => ({ closest: (sel) => (kind && sel.includes(kind) ? {} : null) })
+  const key = (key, extra = {}, target = at(null)) => ({ key, target, defaultPrevented: false, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, ...extra })
+  const ok = { inside: true, count: 3, any: true }
+  assert.equal(markKey(key('Escape'), ok), 'clear')
+  assert.equal(markKey(key('a', { ctrlKey: true }), ok), 'all')
+  assert.equal(markKey(key('A', { metaKey: true }), ok), 'all')
+  assert.equal(markKey(key('Escape'), { ...ok, any: false }), null) // nichts ausgewählt: Esc bleibt für den Fokus-Modus
+  assert.equal(markKey(key('a', { ctrlKey: true }), { ...ok, count: 0 }), null)
+  assert.equal(markKey(key('a', { ctrlKey: true }), { ...ok, inside: false }), null)
+  assert.equal(markKey(key('a'), ok), null)
+  assert.equal(markKey(key('a', { ctrlKey: true, shiftKey: true }), ok), null)
+  assert.equal(markKey(key('Escape', { altKey: true }), ok), null)
+  assert.equal(markKey(key('Escape', { defaultPrevented: true }), ok), null)
+  for (const kind of ['textarea', 'contenteditable', 'role=dialog', 'role=menu', 'select']) assert.equal(markKey(key('a', { ctrlKey: true }, at(kind)), ok), null, kind)
+  assert.equal(markKey(key('Escape', {}, at('input:not')), ok), null)
 })

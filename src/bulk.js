@@ -44,6 +44,16 @@ export function pick(selected, order, id, { last, range } = {}) {
   return next
 }
 
+// Tasten für die Auswahl in einer Liste: 'clear' (Esc), 'all' (Strg+A) oder null. Nur, wenn nicht gerade
+// etwas anderes die Taste braucht: Texteingabe, offenes Menü oder Fenster, oder ein anderer Teil der App hat den Fokus
+const TYPING = 'input:not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable=""], [contenteditable=true], [role=dialog], [role=menu], [role=listbox]'
+export function markKey(e, { inside, count, any }) {
+  if (e.defaultPrevented || e.altKey || e.target?.closest?.(TYPING) || !inside) return null
+  if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.shiftKey) return any ? 'clear' : null
+  if (e.key?.toLowerCase() === 'a' && (e.ctrlKey || e.metaKey) && !e.shiftKey) return count ? 'all' : null
+  return null
+}
+
 // Windows-Meldungen durch Regeln beim gemeinsamen Ändern, je [Titel, Text]: eine wie immer, mehrere als eine
 export const oneMessage = (list) =>
   list.length < 2 ? list[0] ?? null : ['Nexora', `${list.length} Meldungen durch Regeln. Einzelheiten stehen im Verlauf der Punkte.`]

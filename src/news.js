@@ -2,6 +2,16 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.70.0',
+    date: '2026-12-03',
+    title: 'Auswahl in Listen abgerundet',
+    items: [
+      '**Auch in der Listenansicht:** Vor dem Haken für Erledigt steht jetzt ein Kästchen zum Auswählen, wie in Tabelle und Kanban. Ausgewählte Zeilen sind farbig hinterlegt.',
+      '**Tastatur:** Strg+A wählt alle angezeigten Punkte, Esc hebt die Auswahl auf. Beim Schreiben in einem Feld gelten die Tasten wie gewohnt für den Text.',
+      '**Leiste bleibt oben:** Die Leiste für ausgewählte Punkte bleibt beim Scrollen sichtbar.',
+    ],
+  },
+  {
     version: '0.69.0',
     date: '2026-12-03',
     title: 'Sicherung im Web zurückspielen',

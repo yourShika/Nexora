@@ -1,4 +1,4 @@
-// Leiste über Tabelle und Board, sobald Punkte ausgewählt sind: ein Feld für alle ändern oder alle in den Papierkorb
+// Leiste über Tabelle, Liste und Kanban, sobald Punkte ausgewählt sind. Bleibt beim Scrollen oben stehen: ein Feld für alle ändern oder alle in den Papierkorb
 import { useState } from 'react'
 import { Trash, X } from '@phosphor-icons/react'
 import { bulkChanges, bulkFields, bulkLabel, hasMany, MODES } from './bulk.js'
@@ -35,7 +35,7 @@ export default function BulkBar({ db, rows, fields, onMany, onClear, addOption }
   }
 
   return (
-    <div role="toolbar" aria-label="Ausgewählte Punkte ändern" className="sticky left-0 mb-2 flex flex-wrap items-center gap-2 rounded-md border border-line bg-accent-soft px-3 py-1.5 text-sm">
+    <div role="toolbar" aria-label="Ausgewählte Punkte ändern" className="sticky top-0 z-20 mb-2 flex shadow-sm flex-wrap items-center gap-2 rounded-md border border-line bg-accent-soft px-3 py-1.5 text-sm">
       <span role="status" className="font-medium">{points(rows.length)} ausgewählt</span>
       {field && (
         <>

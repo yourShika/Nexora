@@ -40,7 +40,8 @@ export function Progress({ tasks }) {
   )
 }
 
-export function RowItem({ row, db, onOpen, onToggle, showDb, actions, drag, mark = '' }) {
+// lead: Auswahlkästchen vor dem Haken für Erledigt (Listenansicht)
+export function RowItem({ row, db, onOpen, onToggle, showDb, actions, drag, mark = '', lead }) {
   const fields = fieldsOf(db)
   const done = isDone(row, fields)
   // Status nur zeigen, wenn er vom Ausgangswert (z. B. "Offen") abweicht
@@ -49,6 +50,7 @@ export function RowItem({ row, db, onOpen, onToggle, showDb, actions, drag, mark
   const shown = fields.filter((f) => f.type !== 'nr' && f.id !== 'followup' && !(f === sf && plainStatus))
   return (
     <li {...drag} className={`anim-row group flex items-center gap-3 px-2 py-2 hover:bg-hover ${mark}`}>
+      {lead}
       <input
         type="checkbox"
         checked={done}
