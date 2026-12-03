@@ -752,6 +752,18 @@ test('Dateien: Bilder und Anhänge, Änderungen, Konflikt und abgelehnte Dateien
   assert.equal(ben.get('sec').title, 'trotzdem')
 })
 
+
+test('Fehler, die nur als Text kommen, erscheinen mit ihrem Text statt undefined', async (t) => {
+  const { anna } = await setup(t)
+  const path = `anhaenge/${randomUUID()}/liste.pdf`
+  anna.write(path, 'Inhalt')
+  anna.set('row', { body: `[[datei:${path.slice(9)}|6]]` })
+  const stat = anna.files.stat
+  anna.files.stat = async () => { throw 'error returned from database: (code: 5) database is locked' }
+  const r = await anna.team.run()
+  assert.deepEqual(r.problems.map((p) => [p.title, p.message]), [['liste.pdf', 'error returned from database: (code: 5) database is locked']])
+  anna.files.stat = stat
+})
 test('Eine ungültige Änderung hält die anderen nicht auf und wird erst nach der nächsten Änderung neu versucht', async (t) => {
   const { anna, ben } = await setup(t)
   anna.set('page', { title: 'x'.repeat(1500) })

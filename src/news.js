@@ -2,6 +2,15 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.68.1',
+    date: '2026-12-03',
+    title: 'Zwei Fehler behoben',
+    items: [
+      '**Team-Abgleich:** Statt „undefined“ steht bei einer Störung jetzt der echte Grund in der Meldung.',
+      '**Anhänge durchsuchen:** Word- und Excel-Dateien mit einem & vor einem Umlaut ließen das Lesen für die Suche abbrechen. Solche Anhänge werden jetzt gelesen und gefunden.',
+    ],
+  },
+  {
     version: '0.68.0',
     date: '2026-12-02',
     title: 'Mehr für KI-Programme',

@@ -25,6 +25,8 @@ const REST = 60_000 // spätestens so oft wird das Markdown auch beim Weiterschr
 const FILE_PAUSE = 60_000 // so oft auch ohne Änderung nach lokal geänderten Anhängen sehen
 
 const now = () => new Date().toISOString()
+// Fehler aus der Datenbank (plugin-sql) und manche aus Tauri kommen als reiner Text ohne message
+const why = (e) => e?.message ?? String(e)
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 function parse(text) {
   try {
@@ -634,7 +636,7 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
         if (['no_access', 'ended', 'level', 'unknown_notebook'].includes(e.code) || e.offline) throw e
         // Hat gerade jemand anderes hochgeladen, kommt seine Fassung mit dem nächsten Abruf
         if (e.code === 'file_changed') report.again = true
-        else problems.push({ title: path.split('/').pop(), message: e.message })
+        else problems.push({ title: path.split('/').pop(), message: why(e) })
       }
     }
     fileState.set(nb.id, { key: mark.key, at: Date.now(), problems })
@@ -826,7 +828,7 @@ export function createTeamSync({ sql, api, files, texts, device = crypto.randomU
         if (e.offline) throw e
         // Rechte haben sich während des Laufs geändert: der nächste Durchgang klärt es über den Status
         if (['no_access', 'ended', 'level', 'unknown_notebook'].includes(e.code)) report.again = true
-        else report.problems.push({ id: nb.id, title: nb.title, message: e.message })
+        else report.problems.push({ id: nb.id, title: nb.title, message: why(e) })
       }
       for (const [k, p] of rejected) if (k.startsWith(`${nb.id}/`)) report.problems.push({ id: nb.id, title: p.title, message: p.message })
       for (const p of fileState.get(nb.id)?.problems ?? []) report.problems.push({ id: nb.id, ...p })

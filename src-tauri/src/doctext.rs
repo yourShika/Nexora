@@ -74,7 +74,8 @@ fn unescape(s: &str) -> String {
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        let Some(end) = rest[..rest.len().min(12)].find(';') else {
+        // Nach Bytes suchen: bei 12 Bytes kann ein Umlaut mitten durchgeschnitten sein
+        let Some(end) = rest.as_bytes()[..rest.len().min(12)].iter().position(|&b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -206,6 +207,8 @@ pub(crate) mod tests {
         let xml = r#"<w:body><w:p><w:r><w:t>Switch &amp; Router</w:t></w:r></w:p><w:p><w:r><w:t xml:space="preserve">Größe &#x2264; 3 &lt;ok&gt;</w:t></w:r></w:p></w:body>"#;
         assert_eq!(xml_text(xml, "</w:p>"), "Switch & Router\nGröße ≤ 3 <ok>\n");
         assert_eq!(unescape("A &unbekannt; B & C"), "A &unbekannt; B & C");
+        // Ein &, nach dem ein Umlaut die 12-Byte-Grenze schneidet, ließ das Programm abstürzen
+        assert_eq!(unescape("&Hallenbereö &amp;"), "&Hallenbereö &");
     }
 
     #[test]
