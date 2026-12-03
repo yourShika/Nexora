@@ -1,20 +1,24 @@
 // Einstellungen des Servers. Jeder Abschnitt speichert für sich; angezeigt wird immer der Stand vom Server
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api } from './api.js'
 import { Button, Confirm, dateTime, Field, LoadError, Loading, Note, Page, size, useLoad } from './ui.jsx'
 
 export default function Settings({ me }) {
   const [data, error, reload, setData] = useLoad(() => api('GET', '/api/admin/settings'))
+  // Nach dem Zurückspielen stammen alle Werte aus der Sicherung: Formulare neu aufbauen
+  const [round, setRound] = useState(0)
+  const restored = async () => (await reload(), setRound((r) => r + 1))
   return (
     <Page title="Einstellungen">
       {error ? <LoadError error={error} onRetry={reload} /> : !data ? <Loading /> : (
         <div className="grid gap-12">
           {!data.publicUrl && <Note kind="error">In der .env fehlt NEXORA_PUBLIC_URL. Ohne die Adresse des Servers lassen sich keine Einladungen anlegen.</Note>}
-          <Access data={data} onSaved={setData} />
-          <Mail data={data} onSaved={setData} email={me.email ?? ''} />
-          <Backup data={data} onSaved={setData} />
-          <Logs data={data} onSaved={setData} />
-          <Files data={data} onSaved={setData} />
+          <Access key={`a${round}`} data={data} onSaved={setData} />
+          <Mail key={`m${round}`} data={data} onSaved={setData} email={me.email ?? ''} />
+          <Backup key={`b${round}`} data={data} onSaved={setData} />
+          <Restore made={data.backupLast?.at} onRestored={restored} />
+          <Logs key={`l${round}`} data={data} onSaved={setData} />
+          <Files key={`f${round}`} data={data} onSaved={setData} />
         </div>
       )}
     </Page>
@@ -163,6 +167,67 @@ function Backup({ data, onSaved }) {
       </div>
       {f.footer}
     </Section>
+  )
+}
+
+const KIND = { 'sicherung': 'Sicherung', 'vor-update': 'Vor einem Update', 'vor-zurueckspielen': 'Vor dem Zurückspielen' }
+
+// Sicherung zurückspielen: der Server sichert erst den jetzigen Stand und startet dann neu, beim Start wird getauscht
+function Restore({ made, onRestored }) {
+  const [data, error, reload] = useLoad(() => api('GET', '/api/admin/backups'))
+  const [ask, setAsk] = useState(null)
+  const [state, setState] = useState('') // '', 'neustart', 'zurueck', 'weg'
+  useEffect(() => {
+    if (made) reload()
+  }, [made, reload])
+  // Erst warten, bis der Server weg ist, dann bis er wieder antwortet. Ohne Neustart durch Docker bleibt er aus
+  async function waitBack() {
+    let gone = false
+    for (let i = 0; i < 90; i++) {
+      await new Promise((r) => setTimeout(r, 2000))
+      const up = await api('GET', '/health', null, { open: true }).then(() => true, () => false)
+      if (!up) gone = true
+      else if (gone) {
+        setState('zurueck')
+        onRestored() // alle Einstellungen der Seite stammen jetzt aus der Sicherung
+        return reload()
+      }
+    }
+    setState('weg')
+  }
+  async function restore() {
+    await api('POST', '/api/admin/backups/restore', { file: ask.file })
+    setState('neustart')
+    waitBack()
+  }
+  const r = data?.restored
+  return (
+    <section aria-label="Sicherung zurückspielen" className="grid max-w-2xl gap-3">
+      <h2 className="text-lg font-semibold">Sicherung zurückspielen</h2>
+      <p className="max-w-[65ch] text-muted">Für einen Ausfall oder eine beschädigte Datenbank. Der Server sichert vorher den jetzigen Stand und startet neu, rund eine halbe Minute ist er nicht erreichbar. Die Desktop-Apps übertragen danach wieder, was der Server nicht mehr hat. Konten, Rechte und Einstellungen kommen aus der Sicherung.</p>
+      {state === 'neustart' && <Note>Der Server startet neu und spielt die Sicherung zurück. Diese Seite wartet darauf.</Note>}
+      {state === 'zurueck' && r?.ok && <Note kind="ok">Die Sicherung vom {dateTime(r.from)} ist zurückgespielt. Der Stand davor liegt in {r.safety}.</Note>}
+      {state === 'weg' && <Note kind="error">Der Server ist nach drei Minuten noch nicht wieder erreichbar. Startet Docker ihn nicht von selbst neu (restart: unless-stopped), starte den Container von Hand.</Note>}
+      {r && !r.ok && <Note kind="error">Zurückspielen am {dateTime(r.at)} fehlgeschlagen: {r.error} Der Server läuft mit dem Stand davor weiter.</Note>}
+      {error ? <LoadError error={error} onRetry={reload} /> : !data ? <Loading rows={2} /> : !data.backups.length ? <p className="text-muted">Es gibt noch keine Sicherung zum Zurückspielen.</p> : (
+        <ul>
+          {data.backups.map((b) => (
+            <li key={b.file} className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line py-3 first:border-t-0">
+              <span className="min-w-40 font-medium">{dateTime(b.at)}</span>
+              <span className="min-w-44 text-muted">{KIND[b.kind]}, {size(b.size)}</span>
+              <Button className="ml-auto" disabled={!!state && state !== 'zurueck' && state !== 'weg'} onClick={() => (setState(''), setAsk(b))}>Zurückspielen</Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {ask && (
+        <Confirm
+          title="Sicherung zurückspielen"
+          text={`Der Server kehrt zum Stand vom ${dateTime(ask.at)} zurück und startet dazu neu. Was danach auf dem Server dazukam, fehlt dort, bis die Desktop-Apps es wieder übertragen. Konten, Rechte, Einladungen und Einstellungen sind danach wie in der Sicherung. Der jetzige Stand wird vorher gesichert und steht danach in dieser Liste.`}
+          action="Zurückspielen und neu starten" danger run={restore} onClose={() => setAsk(null)}
+        />
+      )}
+    </section>
   )
 }
 

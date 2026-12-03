@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { createServer, openDb } from './app.js'
-import { startBackups } from './backup.js'
+import { applyRestore, noteRestore, startBackups } from './backup.js'
 import { cleanUploads } from './files.js'
 import { stopWaiting } from './live.js'
 import { noteError, startCleaning } from './logs.js'
@@ -47,7 +47,10 @@ const dataDir = env.DATA_DIR || './data'
 const publicDir = fileURLToPath(new URL('./public', import.meta.url))
 const downloadDir = fileURLToPath(new URL('./download', import.meta.url))
 
+// Im Web vorgemerktes Zurückspielen einer Sicherung: vor dem Öffnen tauschen
+const restored = applyRestore(dataDir)
 const db = openDb(dataDir)
+noteRestore(db, restored)
 cleanUploads(dataDir)
 publishTexts(db)
 const stopBackups = startBackups(db, dataDir)
@@ -55,21 +58,24 @@ const stopCleaning = startCleaning(db)
 const stopScans = startScans(db)
 // Nur festhalten: danach beendet sich der Server wie bisher, und Docker startet ihn neu
 process.on('uncaughtExceptionMonitor', (e) => noteError(db, 'server', e, version))
-const server = createServer({ tenant, clientId, authority, version, db, dataDir, publicUrl, adminIds, secretKey, publicDir, downloadDir })
+const server = createServer({ tenant, clientId, authority, version, db, dataDir, publicUrl, adminIds, secretKey, publicDir, downloadDir, restart: () => shutdown() })
 server.listen(port, () => console.log(`Nexora-Server ${version} auf Port ${port}`))
 
-// Container beenden: laufende Anfragen abschließen, Datenbank sauber schließen
-for (const signal of ['SIGTERM', 'SIGINT']) {
-  process.once(signal, () => {
-    stopBackups()
-    stopCleaning()
-    stopScans()
-    server.close(() => {
-      db.close()
-      process.exit(0)
-    })
-    stopWaiting()
-    server.closeIdleConnections()
-    setTimeout(() => process.exit(0), 8000).unref()
+// Container beenden: laufende Anfragen abschließen, Datenbank sauber schließen. Auch nach dem Vormerken
+// einer Sicherung, dann startet Docker den Server neu (restart: unless-stopped)
+let stopping = false
+function shutdown() {
+  if (stopping) return
+  stopping = true
+  stopBackups()
+  stopCleaning()
+  stopScans()
+  server.close(() => {
+    db.close()
+    process.exit(0)
   })
+  stopWaiting()
+  server.closeIdleConnections()
+  setTimeout(() => process.exit(0), 8000).unref()
 }
+for (const signal of ['SIGTERM', 'SIGINT']) process.once(signal, shutdown)

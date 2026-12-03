@@ -108,6 +108,10 @@ Der Server bewahrt Fassungen von Seiten in Team-Notizbüchern 90 Tage auf, höch
 
 ### Sicherung zurückspielen
 
+**In der Weboberfläche (ab 0.69.0):** Einstellungen, **Sicherung zurückspielen**. Die Liste zeigt alle Stände mit Datum, Art und Größe: normale Sicherungen, die vor einem Datenbank-Update (`vor-migration-…`) und die vor einem Zurückspielen (`vor-zurueckspielen-…`). Nach der Bestätigung sichert der Server den jetzigen Stand als `vor-zurueckspielen-<Zeit>.db`, beendet sich und tauscht beim nächsten Start die Datenbank. Fehlende Bilder und Anhänge holt er aus `/data/backups/files` zurück, vorhandene bleiben. Das braucht einen Neustart durch Docker (`restart: unless-stopped` wie in `compose.yaml`). Ohne ihn bleibt der Server aus, bis jemand den Container startet. Ist die gewählte Sicherung beim Start nicht mehr da, läuft er mit dem alten Stand weiter und meldet es auf derselben Seite. Das Zurückspielen steht im Protokoll. Sicherungen `vor-zurueckspielen-…` werden wie die `vor-migration-…` nicht automatisch gelöscht.
+
+**Von Hand**, wenn die Weboberfläche nicht startet:
+
 Die Sicherungen liegen im Volume unter `/data/backups`: je Stand eine Datenbank, dazu unter `/data/backups/files` alle Bilder und Anhänge der Team-Notizbücher. Diese Dateien ändern sich nie und gelten für alle Stände. Im Volume sind sie, wenn möglich, nur Verweise (Hardlinks) und brauchen dort keinen zusätzlichen Platz. Vor einem Ausfall des Volumes schützt erst die Kopie auf ein anderes System. Kopiere sie regelmäßig auf ein anderes System und bewahre `NEXORA_SECRET_KEY` getrennt davon auf.
 
 1. Container stoppen.

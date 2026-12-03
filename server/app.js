@@ -5,7 +5,7 @@ import {
   noteSent, previewInvitation, renewInvitation, revokeInvitation,
 } from './access.js'
 import { keyStore, verifyToken } from './auth.js'
-import { listBackups, runBackup } from './backup.js'
+import { listBackups, listRestorable, requestRestore, runBackup } from './backup.js'
 import { audit, getSetting, setSetting, tx } from './db.js'
 import { allDevices, checkDevice, deviceOf, endDevice, listDevices, touchDevice } from './devices.js'
 import { appDownload } from './download.js'
@@ -229,6 +229,15 @@ export function createServer(cfg) {
       const last = runBackup(db, cfg.dataDir, { actor: me })
       if (!last.ok) throw new HttpError(500, `Die Sicherung ist fehlgeschlagen. ${last.error}`)
       return settings()
+    }],
+    ['GET', '/api/admin/backups', admin, () => ({ backups: listRestorable(cfg.dataDir), restored: getSetting(db, 'backup.restored') })],
+    ['POST', '/api/admin/backups/restore', admin, ({ me, body }) => {
+      if (typeof body?.file !== 'string') throw new HttpError(400, 'Keine Sicherung gewählt.')
+      const done = requestRestore(db, cfg.dataDir, body.file, me)
+      if (!done) throw new HttpError(404, 'Diese Sicherung gibt es nicht mehr.')
+      // Erst antworten, dann beenden: Docker startet den Server neu, beim Start wird getauscht
+      setTimeout(() => cfg.restart?.(), 300)
+      return done
     }],
     ['POST', '/api/admin/files/clean', admin, ({ me, body }) => (cleanFiles(db, cfg.dataDir, me, body.confirmed), settings())],
     ['GET', '/api/admin/audit', admin, ({ query }) => auditPage(query)],

@@ -1,10 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { openDb } from './app.js'
-import { listBackups, runBackup, tickBackup } from './backup.js'
+import { applyRestore, listBackups, noteRestore, runBackup, tickBackup } from './backup.js'
 import { decrypt, encrypt } from './crypt.js'
 import { getSetting, setSetting } from './db.js'
 import { save } from './settings.js'
@@ -23,6 +23,7 @@ test('Rechte: jede Verwaltungsadresse verlangt Anmeldung und Administrator', asy
     ['GET', '/api/admin/users'], ['PATCH', '/api/admin/users/mia'], ['POST', '/api/admin/invitations'], ['POST', '/api/admin/invitations/x/resend'],
     ['POST', '/api/admin/invitations/x/confirm'], ['DELETE', '/api/admin/invitations/x'], ['GET', '/api/admin/settings'],
     ['PUT', '/api/admin/settings/access'], ['POST', '/api/admin/mail-test'], ['POST', '/api/admin/backup'], ['GET', '/api/admin/audit'],
+    ['GET', '/api/admin/backups'], ['POST', '/api/admin/backups/restore'],
   ]) {
     assert.equal((await s.call(method, path))[0], 401, `${method} ${path} ohne Anmeldung`)
     const [status, body] = await s.call(method, path, person('mia'), { role: 'admin' })
@@ -227,6 +228,61 @@ test('Sicherung: Uhrzeit, Aufbewahrung, Nachholen, Fehler', async (t) => {
   const blocked = join(dir, 'egal.txt')
   assert.equal(runBackup(db, blocked, { now: at(6, 4) }).ok, false)
   assert.equal(getSetting(db, 'backup.last').ok, false)
+})
+
+test('Sicherung zurückspielen: vorher sichern, beim Neustart tauschen, Dateien zurückholen, nie zweimal', async (t) => {
+  const dir = tempDir()
+  let restarts = 0
+  const s = await startServer(t, { dataDir: dir, restart: () => restarts++ })
+  await s.call('GET', '/api/me', chef)
+  save(s.db, 'backup', { enabled: false, time: '03:30', keep: 7 })
+  const blob = join(dir, 'files', 'ab', 'abcdef')
+  mkdirSync(join(dir, 'files', 'ab'), { recursive: true })
+  writeFileSync(blob, 'Bild')
+  assert.equal((await s.call('POST', '/api/admin/backup', chef))[0], 200)
+  const [file] = listBackups(dir)
+  save(s.db, 'backup', { enabled: false, time: '03:30', keep: 9 }) // danach geändert
+  rmSync(blob) // inzwischen aufgeräumt
+  writeFileSync(join(dir, 'backups', 'vor-migration-8-20200101-030000-5.db'), '')
+  writeFileSync(join(dir, 'backups', 'fremd.db'), '')
+
+  const [, list] = await s.call('GET', '/api/admin/backups', chef)
+  assert.deepEqual(list.backups.map((b) => [b.file, b.kind]), [[file, 'sicherung'], ['vor-migration-8-20200101-030000-5.db', 'vor-update']])
+  assert.equal(list.restored, null)
+  assert.equal((await s.call('POST', '/api/admin/backups/restore', chef, { file: '../nexora-server.db' }))[0], 404)
+  assert.equal((await s.call('POST', '/api/admin/backups/restore', chef, { file: 'fremd.db' }))[0], 404)
+  assert.ok(!existsSync(join(dir, 'zurueckspielen.json')))
+  const [status, done] = await s.call('POST', '/api/admin/backups/restore', chef, { file })
+  assert.equal(status, 200)
+  assert.match(done.safety, /^vor-zurueckspielen-\d{8}-\d{6}\.db$/)
+  await new Promise((r) => setTimeout(r, 500))
+  assert.equal(restarts, 1)
+  assert.equal((await s.call('GET', '/api/admin/backups', chef))[1].backups[0].kind, 'vor-zurueckspielen')
+  await s.close()
+
+  // Neustart: getauscht, Datei zurück, im Protokoll
+  const job = applyRestore(dir)
+  assert.equal(job.ok, true)
+  const db = openDb(dir)
+  t.after(() => db.close())
+  noteRestore(db, job)
+  assert.equal(getSetting(db, 'backup').keep, 7)
+  assert.equal(readFileSync(blob, 'utf8'), 'Bild')
+  assert.deepEqual({ ok: getSetting(db, 'backup.restored').ok, file: getSetting(db, 'backup.restored').file }, { ok: true, file })
+  assert.deepEqual({ ...db.prepare('SELECT actor, action, target FROM audit ORDER BY rowid DESC LIMIT 1').get() }, { actor: 'Chef', action: 'backup.restore', target: file })
+  // Der Stand davor ist gesichert
+  const before = new DatabaseSync(join(dir, 'backups', done.safety), { readOnly: true })
+  assert.equal(getSetting(before, 'backup').keep, 9)
+  before.close()
+  assert.equal(applyRestore(dir), null) // nur einmal
+
+  // Fehlt die Sicherung inzwischen: Stand bleibt, Merker ist weg, Fehler wird gemeldet
+  writeFileSync(join(dir, 'zurueckspielen.json'), JSON.stringify({ file: 'nexora-20000101-000000.db' }))
+  const failed = applyRestore(dir)
+  assert.deepEqual([failed.ok, existsSync(join(dir, 'zurueckspielen.json'))], [false, false])
+  noteRestore(db, failed)
+  assert.equal(getSetting(db, 'backup').keep, 7)
+  assert.match(getSetting(db, 'backup.restored').error, /gibt es nicht mehr/)
 })
 
 test('Migration vom Stand 0.18.0: Personen bleiben aktiv, vorher Sicherung, neuere Datenbank wird abgelehnt', (t) => {

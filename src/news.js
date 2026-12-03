@@ -2,6 +2,15 @@
 // Neueste zuerst; **fett** wird hervorgehoben. Bei jedem Release oben ergänzen.
 export const NEWS = [
   {
+    version: '0.69.0',
+    date: '2026-12-03',
+    title: 'Sicherung im Web zurückspielen',
+    items: [
+      '**Team-Server:** Administratoren spielen eine Sicherung jetzt in der Weboberfläche unter Einstellungen, Sicherung zurückspielen zurück. Der Server sichert vorher den jetzigen Stand und startet neu, rund eine halbe Minute ist er nicht erreichbar.',
+      '**Für dich in der App:** Nexora merkt den zurückgesetzten Server und überträgt wieder, was dort fehlt. Weichen Texte voneinander ab, kommt einer als eigene Seite daneben. Dafür musst du nichts tun.',
+    ],
+  },
+  {
     version: '0.68.1',
     date: '2026-12-03',
     title: 'Zwei Fehler behoben',
